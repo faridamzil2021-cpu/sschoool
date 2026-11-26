@@ -47,6 +47,8 @@ export interface HorrorDirectorContext {
   elevatorStalled: boolean;
   school: BuiltSchool;
   audio: HorrorAudio;
+  difficultyLevel?: number;
+  onBellAggressionSpike?: (duration: number, boostMult: number) => void;
 }
 
 const SUPERNATURAL_DARK_DURATION = 10.0;
@@ -143,10 +145,24 @@ export class HorrorDirector {
   private hasLastWatcherPos = false;
   private lastWatcherScale = 1.55;
 
+  // Dynamic Fog Zones (Feature 3), Dynamic Doors (Feature 4), Spatial Human Lure Voices (Feature 6)
+  private nextLureVoiceAt = 14.5;
+  private nextChaseDoorSlamAt = 7.0;
+  private activeLockedDoorCount = 0;
+
   // Flat queued follow-up cue (zero timers/allocations; cleared on reset)
   private pendingCueKind: 'none' | 'blackout_bang' | 'phantom_step2' | 'chair_impact' = 'none';
   private pendingCueAt = 0;
   private pendingCuePos = new THREE.Vector3();
+
+  // Feature 9: The School Bell Event
+  private bellActive = false;
+  private bellEndAt = -1;
+  private nextBellAt = 44.0;
+  private bellRingsLeft = 0;
+  private nextBellRingAt = 0;
+  private bellFlickerUntil = -1;
+  private lastSimElapsed = 0;
 
   public reset(): void {
     this.nextEventAt = 7.0 + Math.random() * 4.0;
@@ -160,12 +176,19 @@ export class HorrorDirector {
     this.camShakeApplied = false;
     this.pendingCueKind = 'none';
     this.pendingCueAt = 0;
+    this.bellActive = false;
+    this.bellEndAt = -1;
+    this.nextBellAt = 42.0 + Math.random() * 22.0;
+    this.bellRingsLeft = 0;
+    this.nextBellRingAt = 0;
+    this.bellFlickerUntil = -1;
+    this.lastSimElapsed = 0;
     this.blackoutPhase = 'idle';
     this.blackoutMode = 'idle_random';
     this.blackoutDarkDuration = SUPERNATURAL_DARK_DURATION;
     this.blackoutElapsed = 0;
     this.blackoutShakeAmp = 0;
-    this.nextBlackoutAt = 36.0 + Math.random() * 18.0;
+    this.nextBlackoutAt = 34.0 + Math.random() * 18.0;
     this.blackoutCueFlags = 0;
     this.triggeredKeyStages.clear();
     this.finalEscapeActive = false;
@@ -178,6 +201,36 @@ export class HorrorDirector {
     this.watcherReappearAt = 0;
     this.hasLastWatcherPos = false;
     this.lastWatcherScale = 1.55;
+    this.nextLureVoiceAt = 13.0 + Math.random() * 7.0;
+    this.nextChaseDoorSlamAt = 6.5;
+    this.activeLockedDoorCount = 0;
+  }
+
+  public isBellEventActive(): boolean {
+    return this.bellActive;
+  }
+
+  public triggerSchoolBell(elapsed: number, ctx: HorrorDirectorContext): void {
+    const rings = 1 + Math.floor(Math.random() * 3);
+    this.bellActive = true;
+    this.bellEndAt = elapsed + rings * 1.45 + 2.2;
+    this.bellFlickerUntil = elapsed + 3.8;
+    this.nextBellAt = elapsed + 52.0 + Math.random() * 28.0;
+
+    // First ring immediately from a nearby hallway ceiling speaker
+    const bellSpot = this.pickOffsetSpot(ctx.playerPos, 10, 22, 1.8);
+    ctx.audio.playSchoolBell(bellSpot, 1);
+    this.bellRingsLeft = rings - 1;
+    this.nextBellRingAt = elapsed + 1.35;
+
+    // Trigger flicker + distant panic + aggression spike
+    ctx.school.triggerLightEventAt(ctx.playerPos, 'flicker', 3.6, elapsed, _lightOutPos);
+    const runSpot = this.pickOffsetSpot(ctx.playerPos, 11, 22, 0.2, true, ctx.playerYaw);
+    ctx.audio.playDistantFootsteps(runSpot, 5);
+    const screamSpot = this.pickOffsetSpot(ctx.playerPos, 16, 30, 1.4);
+    ctx.audio.playDistantScream(screamSpot, 'trapped_cry', 0.9);
+    this.addVibrationImpulse(0.42, 0.95);
+    ctx.onBellAggressionSpike?.(11.0, 1.11);
   }
 
   public clearVibrations(): void {
@@ -225,15 +278,62 @@ export class HorrorDirector {
     }
     if (this.finalEscapeActive) return 0.88;
     if (this.blackoutPhase === 'idle') return 0;
-    if (this.blackoutPhase === 'dark') return 1;
+    if (this.blackoutPhase === 'dark') return this.blackoutMode === 'idle_random' ? 0.94 : 0.96;
     const u = THREE.MathUtils.clamp(this.blackoutElapsed / SUPERNATURAL_RECOVER_DURATION, 0, 1);
     if (u >= 1) return 0;
-    return 1 - THREE.MathUtils.smoothstep(u, 0, 1);
+    return (1 - THREE.MathUtils.smoothstep(u, 0, 1)) * 0.94;
+  }
+
+  public isPowerOutageActive(): boolean {
+    return this.blackoutPhase !== 'idle' || this.finalEscapeActive;
+  }
+
+  public getFogMultiplier(
+    playerPos: THREE.Vector3,
+    elapsed: number,
+    difficultyLevel = 0.2
+  ): number {
+    // Base slow breathing fog swell across campus
+    const wave = 0.5 + 0.5 * Math.sin(elapsed * 0.085);
+    let mult = 1.0 + wave * 0.28 + difficultyLevel * 0.22;
+    if (this.blackoutPhase !== 'idle') mult += 0.22;
+    if (this.finalEscapeActive) mult += 0.28;
+
+    const floor: 1 | 2 | 3 =
+      playerPos.y >= 7.5 ? 3 : playerPos.y >= 2.5 ? 2 : 1;
+
+    // 9 heavy localized fog pockets across F1 / F2 / F3 (corridors & lab approaches)
+    const zones: ReadonlyArray<{ f: 1 | 2 | 3; x: number; z: number; r: number; boost: number }> = [
+      { f: 1, x: -38.0, z: -2.0, r: 16, boost: 0.72 },
+      { f: 1, x: -35.5, z: 18.0, r: 15, boost: 0.65 },
+      { f: 1, x: 0.0, z: -24.5, r: 17, boost: 0.58 },
+      { f: 2, x: 0.0, z: -17.5, r: 17, boost: 0.72 },
+      { f: 2, x: 35.5, z: -18.0, r: 15, boost: 0.68 },
+      { f: 2, x: -35.5, z: 18.0, r: 15, boost: 0.74 },
+      { f: 3, x: -35.5, z: -18.0, r: 16, boost: 0.78 },
+      { f: 3, x: 35.5, z: -18.0, r: 16, boost: 0.78 },
+      { f: 3, x: 0.0, z: 17.5, r: 16, boost: 0.66 },
+    ];
+
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.f !== floor) continue;
+      const d = Math.hypot(playerPos.x - z.x, playerPos.z - z.z);
+      if (d < z.r) {
+        const t = 1 - d / z.r;
+        const pulse = 0.72 + 0.28 * Math.sin(elapsed * 0.23 + i * 1.4);
+        mult += z.boost * t * t * pulse;
+      }
+    }
+    return THREE.MathUtils.clamp(mult, 1.0, 2.45);
   }
 
   public getViolentFlickerFactor(): number {
     if (this.keyStormRemaining > 0) {
       return THREE.MathUtils.clamp(this.keyStormRemaining / 0.55, 0.25, 1.0);
+    }
+    if (this.lastSimElapsed < this.bellFlickerUntil) {
+      return 0.72;
     }
     if (this.finalEscapeActive) {
       return 0.35;
@@ -404,21 +504,22 @@ export class HorrorDirector {
 
   public triggerSupernaturalBlackout(elapsed: number, ctx: HorrorDirectorContext): boolean {
     if (this.blackoutPhase !== 'idle' || this.finalEscapeActive) return false;
+    const diff = THREE.MathUtils.clamp(ctx.difficultyLevel ?? 0.25, 0, 1);
 
     this.blackoutPhase = 'dark';
     this.blackoutMode = 'idle_random';
-    this.blackoutDarkDuration = SUPERNATURAL_DARK_DURATION;
+    this.blackoutDarkDuration = 7.5 + Math.random() * 8.5;
     this.blackoutElapsed = 0;
     this.blackoutShakeAmp = 0.22;
     this.blackoutCueFlags = 0;
-    this.nextBlackoutAt = elapsed + 78.0 + Math.random() * 42.0;
+    this.nextBlackoutAt = elapsed + THREE.MathUtils.lerp(78.0, 42.0, diff) + Math.random() * 28.0;
     this.pendingCueKind = 'none';
     this.hasLastWatcherPos = false;
     this.watcherPhase = 'cooldown';
     this.watcherReappearAt = 0.70 + Math.random() * 1.15;
     this.silenceHoldUntil = Math.max(
       this.silenceHoldUntil,
-      elapsed + SUPERNATURAL_DARK_DURATION + SUPERNATURAL_RECOVER_DURATION + 2.5
+      elapsed + this.blackoutDarkDuration + SUPERNATURAL_RECOVER_DURATION + 2.0
     );
 
     // 0.0s: Realistic ceiling electrical short-circuit sound & spark synchronized with lights turning OFF
@@ -431,6 +532,9 @@ export class HorrorDirector {
     );
     ctx.audio.playElectricalShortCircuit(_sparkSpot);
     ctx.school.triggerSparkAt(_sparkSpot);
+    if (Math.random() < 0.65) {
+      ctx.school.triggerLightEventAt(_sparkSpot, 'corridor_red', 5.2, elapsed, _lightOutPos);
+    }
 
     ctx.shadowWatcher?.hide();
 
@@ -1122,6 +1226,33 @@ export class HorrorDirector {
       }
     }
 
+    // Dynamic Doors (auto-close after passing & chase slams/temporary locks)
+    this.updateDynamicDoors(elapsed, ctx);
+
+    // Spatial Human Lure Voices across all 3 floors (calls for help, student pleas, behind-door whispers, cut-off screams)
+    this.updateSpatialLureVoices(elapsed, ctx);
+
+    // Feature 9: Unexpected School Bell Event
+    this.lastSimElapsed = elapsed;
+    if (this.bellActive) {
+      if (this.bellRingsLeft > 0 && elapsed >= this.nextBellRingAt) {
+        this.bellRingsLeft--;
+        this.nextBellRingAt = elapsed + 1.35;
+        const bellSpot = this.pickOffsetSpot(ctx.playerPos, 10, 22, 1.8);
+        ctx.audio.playSchoolBell(bellSpot, 1);
+      }
+      if (elapsed >= this.bellEndAt) {
+        this.bellActive = false;
+      }
+    } else if (
+      this.blackoutPhase === 'idle' &&
+      !this.finalEscapeActive &&
+      ctx.snakeState !== 'swallow' &&
+      elapsed >= this.nextBellAt
+    ) {
+      this.triggerSchoolBell(elapsed, ctx);
+    }
+
     if (
       this.blackoutPhase === 'idle' &&
       elapsed >= this.nextEventAt &&
@@ -1135,6 +1266,154 @@ export class HorrorDirector {
           ? 8.5
           : 9.8;
       this.nextEventAt = elapsed + baseGap + Math.random() * 8.5;
+    }
+  }
+
+  public updateDynamicDoors(elapsed: number, ctx: HorrorDirectorContext): void {
+    const doors = ctx.school.doors;
+    const diff = THREE.MathUtils.clamp(ctx.difficultyLevel ?? 0.25, 0, 1);
+    let lockedCount = 0;
+
+    for (let i = 0; i < doors.length; i++) {
+      const d = doors[i];
+      if (d.lockedUntil !== undefined) {
+        if (elapsed >= d.lockedUntil) {
+          d.lockedUntil = undefined;
+        } else {
+          lockedCount++;
+        }
+      }
+
+      if (d.isExitDoor) continue;
+
+      const sameFloor = Math.abs(d.center.y - (ctx.playerPos.y + 1.2)) < 2.2;
+      const dist = sameFloor
+        ? Math.hypot(ctx.playerPos.x - d.center.x, ctx.playerPos.z - d.center.z)
+        : 999;
+
+      // Track player passing through an open door -> sometimes schedule automatic close behind them
+      if (d.isOpen && sameFloor) {
+        if (dist < 1.9) {
+          d.lastPassedAt = elapsed;
+        } else if (
+          d.lastPassedAt !== undefined &&
+          elapsed - d.lastPassedAt < 4.0 &&
+          dist > 2.6 &&
+          d.autoCloseAt === undefined
+        ) {
+          d.lastPassedAt = undefined;
+          const autoCloseProb = 0.28 + diff * 0.20;
+          if (Math.random() < autoCloseProb) {
+            d.autoCloseAt = elapsed + 1.25 + Math.random() * 1.35;
+          }
+        }
+      } else if (!d.isOpen) {
+        d.lastPassedAt = undefined;
+        d.autoCloseAt = undefined;
+      }
+
+      // Execute scheduled close cleanly when player isn't standing inside the threshold
+      if (d.autoCloseAt !== undefined && elapsed >= d.autoCloseAt && d.isOpen && dist > 1.35) {
+        d.isOpen = false;
+        d.targetAngle = d.closedAngle;
+        d.collider.active = true;
+        d.autoCloseAt = undefined;
+        ctx.audio.playDoorSlam(d.center, false);
+      }
+    }
+
+    this.activeLockedDoorCount = lockedCount;
+
+    // Unexpected chase/Tier-3 door slams & temporary locks (never traps player in single-door rooms)
+    if (
+      (ctx.snakeState === 'chase' || this.finalEscapeActive) &&
+      elapsed >= this.nextChaseDoorSlamAt
+    ) {
+      const interval = this.finalEscapeActive ? 4.4 : THREE.MathUtils.lerp(9.0, 5.5, diff);
+      this.nextChaseDoorSlamAt = elapsed + interval + Math.random() * 2.5;
+
+      const candidates = [];
+      for (let i = 0; i < doors.length; i++) {
+        const d = doors[i];
+        if (d.isExitDoor || d.neverLock) continue;
+        if (Math.abs(d.center.y - (ctx.playerPos.y + 1.2)) > 2.4) continue;
+        const dist = Math.hypot(ctx.playerPos.x - d.center.x, ctx.playerPos.z - d.center.z);
+        if (dist < 4.5 || dist > 23.0) continue;
+        candidates.push(d);
+      }
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        if (picked.isOpen) {
+          picked.isOpen = false;
+          picked.targetAngle = picked.closedAngle;
+          picked.collider.active = true;
+          picked.autoCloseAt = undefined;
+          ctx.audio.playDoorSlam(picked.center, true);
+        }
+        if (
+          this.activeLockedDoorCount < 2 &&
+          Math.random() < 0.42 + diff * 0.25 &&
+          !picked.id.startsWith('door_omw_') &&
+          !picked.id.startsWith('door_ome_')
+        ) {
+          picked.lockedUntil = elapsed + 7.0 + Math.random() * 3.5;
+          ctx.audio.playDoorLockClank(picked.center);
+        }
+      }
+    }
+  }
+
+  public updateSpatialLureVoices(elapsed: number, ctx: HorrorDirectorContext): void {
+    if (elapsed < this.nextLureVoiceAt || elapsed < this.silenceHoldUntil) return;
+    const diff = THREE.MathUtils.clamp(ctx.difficultyLevel ?? 0.25, 0, 1);
+    this.nextLureVoiceAt = elapsed + THREE.MathUtils.lerp(22.0, 13.0, diff) + Math.random() * 7.5;
+
+    const variants: Array<'help_call' | 'student_plea' | 'behind_door_whisper' | 'cutoff_scream'> = [
+      'help_call',
+      'student_plea',
+      'behind_door_whisper',
+      'cutoff_scream',
+    ];
+    const variant = variants[Math.floor(Math.random() * variants.length)];
+
+    // ~45% near dangerous areas/snake patrol; ~55% spread across the 3 school floors
+    const baitNearSnake = Math.random() < 0.45 && ctx.playerPos.distanceTo(ctx.snakePos) > 10;
+    if (variant === 'behind_door_whisper') {
+      // Try finding a nearby closed door across current or adjacent floor
+      let bestDoor = null;
+      let bestDist = 26;
+      for (let i = 0; i < ctx.school.doors.length; i++) {
+        const d = ctx.school.doors[i];
+        if (d.isOpen || d.isExitDoor) continue;
+        const dist = d.center.distanceTo(ctx.playerPos);
+        if (dist > 6.5 && dist < bestDist) {
+          bestDist = dist;
+          bestDoor = d;
+        }
+      }
+      if (bestDoor) {
+        _eventTarget.copy(bestDoor.center);
+        ctx.audio.playHumanLureVoice(_eventTarget, 'behind_door_whisper');
+        return;
+      }
+    }
+
+    if (baitNearSnake) {
+      _eventTarget.set(
+        THREE.MathUtils.clamp(ctx.snakePos.x + (Math.random() - 0.5) * 6, -64, 64),
+        ctx.snakePos.y + 1.4,
+        THREE.MathUtils.clamp(ctx.snakePos.z + (Math.random() - 0.5) * 6, -44, 44)
+      );
+    } else {
+      const targetFloor = (1 + Math.floor(Math.random() * 3)) as 1 | 2 | 3;
+      const floorShift = (targetFloor - ctx.playerFloor) * FLOOR_HEIGHT + 1.4;
+      this.pickOffsetSpot(ctx.playerPos, 15, 36, floorShift);
+    }
+
+    ctx.audio.playHumanLureVoice(_eventTarget, variant);
+    if (variant === 'cutoff_scream') {
+      // Abrupt scream followed by dead silence
+      this.silenceHoldUntil = Math.max(this.silenceHoldUntil, elapsed + 3.6);
     }
   }
 

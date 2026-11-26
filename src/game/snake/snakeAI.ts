@@ -4,6 +4,7 @@ import {
   AABBCollider,
   DoorInteractable,
   FLOOR_HEIGHT,
+  HideSpotInteractable,
   LockerInteractable,
   NavNode,
   ProtectedKeyRoom,
@@ -21,11 +22,14 @@ export interface PlayerPercept {
   flashlightOn: boolean;
   cameraForward?: THREE.Vector3;
   cameraFovDeg?: number;
+  hidingSpotId?: string | null;
+  recentNoiseAt?: number;
 }
 
 interface SearchStep {
   node: NavNode;
   inspectLockerPos?: THREE.Vector3;
+  inspectSpotId?: string;
 }
 
 const SNAKE_RADIUS = 0.5;
@@ -174,6 +178,29 @@ export class SnakeAIController {
   private currentSlopePitch = 0;
   private protectedKeyRooms: ProtectedKeyRoom[] = [];
 
+  // Feature 1, 2, 10: Player route learning, hiding spot memory, ambushes, intercepts & dynamic difficulty
+  private hideSpots: HideSpotInteractable[] = [];
+  private difficultyLevel = 0.2;
+  private nodePlayerHeat: Float32Array;
+  private playerSampleTimer = 0;
+  private playerPrevNodeIdx = -1;
+  private edgeTransitions = new Map<number, number>();
+  private hidingUsageMap = new Map<string, number>();
+  private activeInspectSpotId: string | null = null;
+  private inspectedCurrentTarget = false;
+  private sniffPlayedForTarget = false;
+  private ambushWaitTimer = 0;
+  private ambushActive = false;
+  private nextAmbushCooldown = 22;
+  private flankPenaltyNodeIdx = -1;
+  private onHiddenPlayerFound: ((spotId: string) => void) | null = null;
+
+  // Psychological Horror Update: Temporary aggression spike & Rare Silent Snake Hunting
+  private tempAggressionUntil = -1;
+  private tempAggressionBoost = 1.0;
+  private silentHuntUntil = -1;
+  private nextSilentHuntAt = 48;
+
   constructor(
     navNodes: Map<string, NavNode>,
     colliders: AABBCollider[],
@@ -209,6 +236,7 @@ export class SnakeAIController {
     this.heapPos = new Int32Array(nCount);
     this.visitedTimesArr = new Float64Array(nCount);
     this.blockedUntilArr = new Float64Array(nCount);
+    this.nodePlayerHeat = new Float32Array(nCount);
 
     this.colliders = colliders;
     for (const fl of [1, 2, 3] as const) {
@@ -279,15 +307,56 @@ export class SnakeAIController {
     this.visitedRooms.clear();
     this.visitedTimesArr.fill(-120);
     this.blockedUntilArr.fill(-1);
+    if (this.nodePlayerHeat) this.nodePlayerHeat.fill(0);
+    this.playerSampleTimer = 0;
+    this.playerPrevNodeIdx = -1;
+    this.edgeTransitions.clear();
+    this.hidingUsageMap.clear();
+    this.activeInspectSpotId = null;
+    this.inspectedCurrentTarget = false;
+    this.sniffPlayedForTarget = false;
+    this.ambushWaitTimer = 0;
+    this.ambushActive = false;
+    this.nextAmbushCooldown = 20;
+    this.flankPenaltyNodeIdx = -1;
     this.lastFloor = 1;
     this.floorEnteredAt = 0;
     this.patrolFloorTarget = 1;
     this.nextFloorSwitchAt = 14 + Math.random() * 10;
     this.roomsSearchedOnFloor = 0;
     this.currentSlopePitch = 0;
+    this.tempAggressionUntil = -1;
+    this.tempAggressionBoost = 1.0;
+    this.silentHuntUntil = -1;
+    this.nextSilentHuntAt = 46 + Math.random() * 24;
+    this.audio.setSilentHunt(false);
     this.lastPosCheck.copy(this.position);
     this.model.resetSpine(this.position, this.yaw);
     this.pickNextHuntPath(0);
+  }
+
+  public setHideSpots(spots: HideSpotInteractable[]): void {
+    this.hideSpots = spots;
+  }
+
+  public setOnHiddenPlayerFound(cb: ((spotId: string) => void) | null): void {
+    this.onHiddenPlayerFound = cb;
+  }
+
+  public setDifficulty(level: number): void {
+    this.difficultyLevel = THREE.MathUtils.clamp(level, 0, 1);
+  }
+
+  public recordHidingSpotUse(spotId: string): number {
+    const next = (this.hidingUsageMap.get(spotId) ?? 0) + 1;
+    this.hidingUsageMap.set(spotId, next);
+    return next;
+  }
+
+  public getHidingSpotSuspicion(spotId: string | null | undefined): number {
+    if (!spotId) return 0;
+    const uses = this.hidingUsageMap.get(spotId) ?? 0;
+    return THREE.MathUtils.clamp((uses - 1) * 0.34, 0, 1);
   }
 
   public setKeyRoomsProtection(rooms: ProtectedKeyRoom[]): void {
@@ -347,12 +416,51 @@ export class SnakeAIController {
     }
   }
 
+  public triggerTemporaryAggression(duration: number, boostMult = 1.12, elapsed = this.simElapsed): void {
+    this.tempAggressionUntil = Math.max(this.tempAggressionUntil, elapsed + duration);
+    this.tempAggressionBoost = THREE.MathUtils.clamp(boostMult, 1.0, 1.18);
+  }
+
+  public isSilentHunting(): boolean {
+    return this.silentHuntUntil > this.simElapsed && this.state !== 'swallow' && !this.huntStopped;
+  }
+
+  public triggerSilentHunt(duration = 11.5, elapsed = this.simElapsed): void {
+    if (this.state === 'swallow' || this.huntStopped) return;
+    this.silentHuntUntil = elapsed + Math.max(4, duration);
+    this.nextSilentHuntAt = elapsed + duration + 54 + Math.random() * 32;
+    this.audio.setSilentHunt(true);
+  }
+
+  public markAreaTemporarilyBlocked(
+    pos: THREE.Vector3,
+    radius: number,
+    duration: number,
+    elapsed = this.simElapsed
+  ): void {
+    const rSq = radius * radius;
+    const until = elapsed + duration;
+    for (let i = 0; i < this.allNavList.length; i++) {
+      const n = this.allNavList[i];
+      if (Math.abs(n.y - pos.y) > 2.2) continue;
+      const dx = n.x - pos.x;
+      const dz = n.z - pos.z;
+      if (dx * dx + dz * dz <= rSq) {
+        if (this.blockedUntilArr[i] < until) {
+          this.blockedUntilArr[i] = until;
+        }
+      }
+    }
+  }
+
   public stopHunting(): void {
     this.huntStopped = true;
     this.currentMoveSpeed = 0;
     this.isObservedByPlayer = false;
     this.observedEnterTimer = 0;
     this.observedExitTimer = 0;
+    this.silentHuntUntil = -1;
+    this.audio.setSilentHunt(false);
   }
 
   /**
@@ -364,6 +472,8 @@ export class SnakeAIController {
     this.isObservedByPlayer = false;
     this.observedEnterTimer = 0;
     this.observedExitTimer = 0;
+    this.silentHuntUntil = -1;
+    this.audio.setSilentHunt(false);
   }
 
   /**
@@ -404,9 +514,11 @@ export class SnakeAIController {
     } else {
       if (this.state !== 'chase') {
         this.state = 'investigate';
-        this.audio.playAlertSting();
-        this.audio.playSnakeHiss(0.92);
-        this.lastHissAt = elapsed;
+        if (!this.isSilentHunting()) {
+          this.audio.playAlertSting();
+          this.audio.playSnakeHiss(0.92);
+          this.lastHissAt = elapsed;
+        }
       }
       this.tier1RefreshLeft = 3.2;
       this.tier1RefreshedOnce = false;
@@ -420,8 +532,45 @@ export class SnakeAIController {
    */
   public notifyNoise(worldPos: THREE.Vector3, radius: number): void {
     if (this.state === 'swallow') return;
-    const dist = this.position.distanceTo(worldPos);
-    if (dist > radius) return;
+    const diffScale = 0.88 + this.difficultyLevel * 0.34;
+    const tierScale = 1.0 + this.progressionTier * 0.14;
+    let effectiveRadius = radius * diffScale * tierScale;
+    const floorDiff = Math.abs(worldPos.y - this.position.y);
+    if (floorDiff >= 2.5) {
+      effectiveRadius *= 0.68;
+    }
+
+    const dxN = worldPos.x - this.position.x;
+    const dyN = worldPos.y + 1.0 - (this.position.y + 1.1);
+    const dzN = worldPos.z - this.position.z;
+    const dist = Math.hypot(dxN, dyN, dzN);
+    if (dist > effectiveRadius) return;
+
+    // Obstacle/wall occlusion reduces sound propagation realistically
+    if (dist > 2.0) {
+      const inv = 1 / dist;
+      const rx = dxN * inv;
+      const ry = dyN * inv;
+      const rz = dzN * inv;
+      const sFloor = this.getFloorAt(this.position.y);
+      const list =
+        floorDiff < 2.5
+          ? this.sightCollidersByFloor.get(sFloor) ?? this.sightCollidersAll
+          : this.sightCollidersAll;
+      let occluders = 0;
+      for (let i = 0; i < list.length; i++) {
+        const box = list[i];
+        if (!box.active) continue;
+        if (rayIntersectsAABB(this.position.x, this.position.y + 1.1, this.position.z, rx, ry, rz, dist - 0.5, box)) {
+          occluders++;
+          if (occluders >= 4) break;
+        }
+      }
+      if (occluders > 0) {
+        effectiveRadius *= Math.max(0.45, Math.pow(0.82, occluders));
+        if (dist > effectiveRadius) return;
+      }
+    }
 
     _prevKnown.copy(this.lastKnownPos);
     this.lastKnownPos.copy(worldPos);
@@ -434,6 +583,8 @@ export class SnakeAIController {
       }
     }
     this.hasLastKnown = true;
+    this.ambushActive = false;
+    this.ambushWaitTimer = 0;
 
     if (this.state === 'chase') {
       if (!this.currentlyVisible && this.simElapsed - this.lastNoisePlanAt > 0.4) {
@@ -449,10 +600,18 @@ export class SnakeAIController {
     this.localSearchActive = false;
     this.localSearchTimer = 0;
     this.activeLockerTarget = null;
+    this.activeInspectSpotId = null;
     this.lockerInspectTimer = 0;
     if (movedTarget || this.pathIdx >= this.path.length || this.simElapsed - this.lastNoisePlanAt > 0.45) {
       this.lastNoisePlanAt = this.simElapsed;
       this.lastNoisePlannedPos.copy(worldPos);
+      // Mid/late difficulty & collected keys increase odds of predictive cut-off routing
+      if (Math.random() < 0.22 + this.difficultyLevel * 0.28 + this.progressionTier * 0.08) {
+        const predicted = this.predictPlayerNextNode(worldPos);
+        if (predicted && !this.isNodeProtected(predicted) && this.planPathToNode(predicted.id, this.simElapsed)) {
+          return;
+        }
+      }
       this.planPathToPosition(worldPos, this.simElapsed);
     }
   }
@@ -481,8 +640,20 @@ export class SnakeAIController {
     if (this.state === 'swallow') {
       this.isObservedByPlayer = false;
       this.currentMoveSpeed = 0;
+      this.audio.setSilentHunt(false);
       return { proximity: 1, caught: true, observed: false };
     }
+
+    // Rare Silent Snake Hunting window scheduling & audio sync
+    const silentActive = this.silentHuntUntil > elapsed;
+    if (!silentActive && this.progressionTier < 3 && !this.huntStopped && distToPlayer < 190 && elapsed >= this.nextSilentHuntAt) {
+      if (Math.random() < 0.65) {
+        this.triggerSilentHunt(10.0 + Math.random() * 3.0, elapsed);
+      } else {
+        this.nextSilentHuntAt = elapsed + 26 + Math.random() * 18;
+      }
+    }
+    this.audio.setSilentHunt(this.silentHuntUntil > elapsed && !this.huntStopped);
 
     if (this.huntStopped) {
       this.isObservedByPlayer = false;
@@ -507,9 +678,36 @@ export class SnakeAIController {
       return { proximity: 0, caught: false, observed: false };
     }
 
+    // Feature 1: Learn player movement heatmap & corridor transitions (only when player is inside campus)
+    if (distToPlayer < 190) {
+      this.playerSampleTimer += safeDt;
+      if (this.playerSampleTimer >= 0.55) {
+        this.playerSampleTimer = 0;
+        for (let i = 0; i < this.nodePlayerHeat.length; i++) {
+          this.nodePlayerHeat[i] *= 0.992;
+        }
+        const pNode = this.findNearestNode(player.position, true);
+        if (pNode) {
+          const pIdx = this.nodeIndexMap.get(pNode.id);
+          if (pIdx !== undefined) {
+            this.nodePlayerHeat[pIdx] = Math.min(25, this.nodePlayerHeat[pIdx] + 1.0);
+            const nbs = this.navNeighborsIdx[pIdx];
+            for (let j = 0; j < nbs.length; j++) {
+              this.nodePlayerHeat[nbs[j]] = Math.min(25, this.nodePlayerHeat[nbs[j]] + 0.28);
+            }
+            if (this.playerPrevNodeIdx !== -1 && this.playerPrevNodeIdx !== pIdx) {
+              this.edgeTransitions.set(this.playerPrevNodeIdx, pIdx);
+            }
+            this.playerPrevNodeIdx = pIdx;
+          }
+        }
+      }
+    }
+
     // Tick cooldowns
     if (this.directChaseCooldown > 0) this.directChaseCooldown -= safeDt;
     if (this.chaseReplanCooldown > 0) this.chaseReplanCooldown -= safeDt;
+    if (this.nextAmbushCooldown > 0) this.nextAmbushCooldown -= safeDt;
 
     // -------------------------------------------------------------------------
     // CAMERA-GAZE DETECTION WITH WALL LOS & HYSTERESIS (DISABLED IN KEY 3 PHASE)
@@ -691,17 +889,24 @@ export class SnakeAIController {
       return { proximity, caught: false, observed: true };
     }
 
+    const rageMult = this.tempAggressionUntil > elapsed ? this.tempAggressionBoost : 1.0;
+    const keySpeedAdd = this.progressionTier * 0.28;
+
     switch (this.state) {
-      // 3. INVESTIGATE: Rush aggressively to last known trail, scaling with collected key tier
+      // 3. INVESTIGATE: Rush aggressively to last known trail, scaling with difficulty & key tier
       case 'investigate': {
+        const diffBoost = this.difficultyLevel * 1.15;
         desiredMoveSpeed =
-          this.progressionTier === 0
-            ? 9.20
+          ((this.progressionTier === 0
+            ? 8.95
             : this.progressionTier === 1
-            ? 9.95
+            ? 9.85
             : this.progressionTier === 2
             ? 10.75
-            : 12.45;
+            : 12.25) +
+            diffBoost * 0.45 +
+            keySpeedAdd) *
+          rageMult;
         headLift = 1.18;
         jawOpen = 0.24;
         this.currentMoveSpeed = THREE.MathUtils.damp(this.currentMoveSpeed, desiredMoveSpeed, 9.6, safeDt);
@@ -715,11 +920,11 @@ export class SnakeAIController {
         ) {
           this.steerToward(this.lastKnownPos, this.currentMoveSpeed, safeDt);
           if (distToKnown < 1.55) {
-            this.startSearchAround(this.lastKnownPos, elapsed);
+            this.startSearchAround(this.lastKnownPos, elapsed, distToPlayer);
           }
         } else {
           if (this.pathIdx >= this.path.length) {
-            this.startSearchAround(this.lastKnownPos, elapsed);
+            this.startSearchAround(this.lastKnownPos, elapsed, distToPlayer);
           } else {
             this.followPath(this.currentMoveSpeed, safeDt, elapsed);
           }
@@ -727,39 +932,69 @@ export class SnakeAIController {
         break;
       }
 
-      // 4. SEARCH: Fast active school-wide hunt across all 3 floors
+      // 4. SEARCH: Unpredictable 3-floor hunt, corridor ambushes & hiding-spot inspections
       case 'search': {
+        const diffSpeedAdd = this.difficultyLevel * 1.15;
         desiredMoveSpeed =
-          this.progressionTier === 0
-            ? 8.35
+          ((this.progressionTier === 0
+            ? 7.85
             : this.progressionTier === 1
-            ? 9.05
+            ? 8.85
             : this.progressionTier === 2
-            ? 9.85
-            : 11.45;
+            ? 9.75
+            : 11.25) +
+            diffSpeedAdd * 0.55 +
+            keySpeedAdd) *
+          rageMult;
         headLift = 1.30;
         jawOpen = 0.26;
+
+        // Feature 1: Ambush wait at predicted corridor/door choke when player is within 48m
+        if (this.ambushActive && this.ambushWaitTimer > 0) {
+          if (distToPlayer < 12.5 && !player.isHidden) {
+            // Ambush sprung!
+            this.ambushActive = false;
+            this.ambushWaitTimer = 0;
+            this.lastKnownPos.copy(player.position);
+            this.hasLastKnown = true;
+            this.enterChaseState(elapsed);
+            this.planPathToPosition(player.position, elapsed);
+            break;
+          }
+          desiredMoveSpeed = 0;
+          headLift = 0.78;
+          jawOpen = 0.32;
+          this.currentMoveSpeed = THREE.MathUtils.damp(this.currentMoveSpeed, 0, 12.0, safeDt);
+          this.ambushWaitTimer -= safeDt;
+          this.resolveHeadWallClearance(safeDt, 2.4);
+          if (this.ambushWaitTimer <= 0) {
+            this.ambushActive = false;
+            this.pickNextHuntPath(elapsed, distToPlayer, player.position);
+          }
+          break;
+        }
 
         if (this.localSearchActive) {
           this.localSearchTimer -= safeDt;
           headLift = 1.44;
           jawOpen = 0.34;
-          if (this.localSearchTimer <= 0) {
+          if (this.localSearchTimer <= 0 && this.lockerInspectTimer <= 0) {
             this.localSearchActive = false;
             this.localSearchTimer = 0;
             this.hasLastKnown = false;
             this.searchQueue = [];
             this.activeLockerTarget = null;
+            this.activeInspectSpotId = null;
             this.lockerInspectTimer = 0;
-            this.pickNextHuntPath(elapsed);
+            this.pickNextHuntPath(elapsed, distToPlayer, player.position);
             break;
           }
         }
 
         if (this.lockerInspectTimer > 0 && this.activeLockerTarget) {
           desiredMoveSpeed = 0;
-          headLift = 1.48;
-          jawOpen = 0.44;
+          headLift = 1.42;
+          jawOpen = 0.42;
           this.currentMoveSpeed = THREE.MathUtils.damp(this.currentMoveSpeed, 0, 12.5, safeDt);
           this.lockerInspectTimer -= safeDt;
           this.resolveHeadWallClearance(safeDt, 2.8);
@@ -767,12 +1002,56 @@ export class SnakeAIController {
           if (toL.lengthSq() > 0.01) {
             this.tryRotateYawSafely(Math.atan2(toL.x, toL.z), 1 - Math.exp(-8.5 * safeDt), 0.14);
           }
+
+          if (!this.sniffPlayedForTarget && distToPlayer < 26 && !this.isSilentHunting()) {
+            this.sniffPlayedForTarget = true;
+            this.audio.playSnakeSniffInspect(this.position, 0.95);
+          }
+
+          // Feature 2: Probabilistic hiding-spot discovery partway through slow inspection
+          if (!this.inspectedCurrentTarget && this.lockerInspectTimer <= 1.15) {
+            this.inspectedCurrentTarget = true;
+            if (player.isHidden && distToPlayer < 4.5 && sameFloorAsPlayer) {
+              const spotKey = player.hidingSpotId ?? this.activeInspectSpotId ?? 'unknown';
+              const uses = this.hidingUsageMap.get(spotKey) ?? 1;
+              const recentNoise = player.recentNoiseAt !== undefined && elapsed - player.recentNoiseAt < 8.0;
+              const chance = THREE.MathUtils.clamp(
+                0.14 +
+                  Math.max(0, uses - 1) * 0.28 +
+                  (recentNoise ? 0.26 : 0) +
+                  this.difficultyLevel * 0.22 +
+                  this.progressionTier * 0.08,
+                0.14,
+                0.94
+              );
+              if (Math.random() < chance) {
+                this.lockerInspectTimer = 0;
+                this.activeLockerTarget = null;
+                this.activeInspectSpotId = null;
+                this.localSearchActive = false;
+                if (!this.isSilentHunting()) {
+                  this.audio.playAlertSting();
+                  this.audio.playSnakeHiss(1.0);
+                }
+                this.onHiddenPlayerFound?.(spotKey);
+                this.lastKnownPos.copy(player.position);
+                this.hasLastKnown = true;
+                this.lastSeenTime = elapsed;
+                this.enterChaseState(elapsed);
+                break;
+              }
+            }
+          }
+
           if (this.lockerInspectTimer <= 0) {
             this.activeLockerTarget = null;
-            this.advanceSearchQueue(elapsed);
+            this.activeInspectSpotId = null;
+            this.advanceSearchQueue(elapsed, distToPlayer, player.position);
           }
         } else if (this.activeLockerTarget) {
-          this.currentMoveSpeed = THREE.MathUtils.damp(this.currentMoveSpeed, desiredMoveSpeed, 9.2, safeDt);
+          // Creep slightly slower when approaching a hiding spot to inspect
+          const creepSpeed = distToPlayer < 36 ? desiredMoveSpeed * 0.74 : desiredMoveSpeed;
+          this.currentMoveSpeed = THREE.MathUtils.damp(this.currentMoveSpeed, creepSpeed, 9.2, safeDt);
           if (this.pathIdx < this.path.length) {
             this.followPath(this.currentMoveSpeed, safeDt, elapsed);
           } else {
@@ -780,9 +1059,11 @@ export class SnakeAIController {
               this.activeLockerTarget.x - this.position.x,
               this.activeLockerTarget.z - this.position.z
             );
-            if (dL < 1.35) {
-              this.lockerInspectTimer = 0.95;
-              if (elapsed - this.lastHissAt > 2.2) {
+            if (dL < 1.55) {
+              this.lockerInspectTimer = distToPlayer < 48 ? 2.25 + this.difficultyLevel * 0.75 : 0.90;
+              this.inspectedCurrentTarget = false;
+              this.sniffPlayedForTarget = false;
+              if (elapsed - this.lastHissAt > 2.2 && !this.isSilentHunting()) {
                 this.lastHissAt = elapsed;
                 this.audio.playSnakeHiss(0.55);
               }
@@ -790,7 +1071,8 @@ export class SnakeAIController {
               const movedToLocker = this.steerToward(this.activeLockerTarget, this.currentMoveSpeed, safeDt);
               if (!movedToLocker) {
                 this.activeLockerTarget = null;
-                this.advanceSearchQueue(elapsed);
+                this.activeInspectSpotId = null;
+                this.advanceSearchQueue(elapsed, distToPlayer, player.position);
               }
             }
           }
@@ -799,33 +1081,45 @@ export class SnakeAIController {
           if (this.pathIdx < this.path.length) {
             this.followPath(this.currentMoveSpeed, safeDt, elapsed);
           } else {
-            this.advanceSearchQueue(elapsed);
+            if (this.ambushActive && this.ambushWaitTimer <= 0 && distToPlayer < 48) {
+              this.ambushWaitTimer = 2.6 + this.difficultyLevel * 1.1;
+            } else {
+              this.ambushActive = false;
+              this.advanceSearchQueue(elapsed, distToPlayer, player.position);
+            }
           }
         }
         break;
       }
 
-      // 2. PURSUE: Relentless high-speed pursuit with explosive lunge
+      // 2. PURSUE: Relentless high-speed pursuit with flanking intercepts & explosive lunge
       case 'chase': {
         const inTier3Track = this.progressionTier >= 3 && !player.isHidden;
         const activeVision = visible || inTier3Track;
         const isAttackLunge = distToPlayer < 6.8 && activeVision;
+        const diffChaseAdd = this.difficultyLevel * 0.85;
         const chaseBase =
-          this.progressionTier === 0
-            ? 10.65
+          ((this.progressionTier === 0
+            ? 10.25
             : this.progressionTier === 1
-            ? 11.35
+            ? 11.20
             : this.progressionTier === 2
-            ? 12.15
-            : 13.75;
+            ? 12.10
+            : 13.75) +
+            diffChaseAdd +
+            keySpeedAdd * 0.65) *
+          Math.min(1.12, rageMult);
         const chaseLunge =
-          this.progressionTier === 0
-            ? 11.75
+          ((this.progressionTier === 0
+            ? 11.45
             : this.progressionTier === 1
             ? 12.25
             : this.progressionTier === 2
-            ? 13.05
-            : 14.85;
+            ? 13.10
+            : 14.85) +
+            diffChaseAdd +
+            keySpeedAdd * 0.65) *
+          Math.min(1.12, rageMult);
         desiredMoveSpeed = isAttackLunge ? chaseLunge : chaseBase;
         headLift = isAttackLunge ? 1.46 : 1.18;
         jawOpen = isAttackLunge ? 0.98 : 0.64;
@@ -869,13 +1163,27 @@ export class SnakeAIController {
               this.planPathToPosition(targetPos, elapsed);
             }
           } else {
-            const goalNode = this.findNearestNode(targetPos);
+            // Feature 1: Occasionally take flanking/intercept route when player breaks direct LOS
+            let routeTarget = targetPos;
+            this.flankPenaltyNodeIdx = -1;
+            if (!visible && distToPlayer > 12 && Math.random() < 0.25 + this.difficultyLevel * 0.30) {
+              const pred = this.predictPlayerNextNode(targetPos);
+              if (pred && !this.isNodeProtected(pred)) {
+                routeTarget = _targetVec.set(pred.x, pred.y, pred.z);
+              }
+              const trailingNode = this.findNearestNode(targetPos, true);
+              if (trailingNode) {
+                this.flankPenaltyNodeIdx = this.nodeIndexMap.get(trailingNode.id) ?? -1;
+              }
+            }
+            const goalNode = this.findNearestNode(routeTarget);
             const goalChanged = goalNode !== null && goalNode.id !== this.lastChaseGoalId;
             if (this.pathIdx >= this.path.length || (goalChanged && this.chaseReplanCooldown <= 0)) {
               this.chaseReplanCooldown = 0.45;
               this.lastChaseGoalId = goalNode?.id ?? null;
-              this.planPathToPosition(targetPos, elapsed);
+              this.planPathToPosition(routeTarget, elapsed);
             }
+            this.flankPenaltyNodeIdx = -1;
             this.followPath(this.currentMoveSpeed, safeDt, elapsed);
           }
         }
@@ -920,6 +1228,7 @@ export class SnakeAIController {
     }
 
     const yawBounds = this.computeHeadYawClearanceBounds(safeDt);
+    const inspectingWeight = this.lockerInspectTimer > 0 && this.activeLockerTarget ? 1.0 : 0.0;
     this.model.updatePose(
       this.position,
       this.yaw,
@@ -934,7 +1243,8 @@ export class SnakeAIController {
       undefined,
       yawBounds.maxPos,
       yawBounds.maxNeg,
-      sameFloorAsPlayer
+      sameFloorAsPlayer,
+      inspectingWeight
     );
 
     return { proximity, caught: false, observed: false };
@@ -1043,17 +1353,23 @@ export class SnakeAIController {
     return true;
   }
 
-  private advanceSearchQueue(elapsed: number): void {
+  private advanceSearchQueue(
+    elapsed: number,
+    distToPlayer = 999,
+    playerPos?: THREE.Vector3
+  ): void {
     while (this.searchQueue.length > 0) {
       const nextStep = this.searchQueue.shift()!;
       if (this.planPathToNode(nextStep.node.id, elapsed)) {
         this.currentHuntGoalId = nextStep.node.id;
         this.activeLockerTarget = nextStep.inspectLockerPos ? nextStep.inspectLockerPos.clone() : null;
+        this.activeInspectSpotId = nextStep.inspectSpotId ?? null;
         return;
       }
     }
     this.activeLockerTarget = null;
-    this.pickNextHuntPath(elapsed);
+    this.activeInspectSpotId = null;
+    this.pickNextHuntPath(elapsed, distToPlayer, playerPos);
   }
 
   private recoverAlternativeRoute(_dt: number, elapsed: number): void {
@@ -1098,9 +1414,13 @@ export class SnakeAIController {
 
     if (this.state === 'chase') {
       if (this.hasLastKnown && this.planPathToPosition(this.lastKnownPos, elapsed)) {
-        if (recoveryNode && this.path.length > 0 && this.path[0].id !== recoveryNode.id) {
-          this.path.unshift(recoveryNode);
-          this.pathIdx = 0;
+        if (recoveryNode && this.path.length > 0) {
+          if (this.path[0].id === recoveryNode.id) {
+            this.pathIdx = 0;
+          } else {
+            this.path.unshift(recoveryNode);
+            this.pathIdx = 0;
+          }
         }
         return;
       }
@@ -1111,9 +1431,13 @@ export class SnakeAIController {
 
     if (this.state === 'investigate' && this.hasLastKnown) {
       if (this.planPathToPosition(this.lastKnownPos, elapsed)) {
-        if (recoveryNode && this.path.length > 0 && this.path[0].id !== recoveryNode.id) {
-          this.path.unshift(recoveryNode);
-          this.pathIdx = 0;
+        if (recoveryNode && this.path.length > 0) {
+          if (this.path[0].id === recoveryNode.id) {
+            this.pathIdx = 0;
+          } else {
+            this.path.unshift(recoveryNode);
+            this.pathIdx = 0;
+          }
         }
         return;
       }
@@ -1130,17 +1454,23 @@ export class SnakeAIController {
     this.lockerInspectTimer = 0;
     this.state = 'search';
     this.advanceSearchQueue(elapsed);
-    if (recoveryNode && this.path.length > 0 && this.path[0].id !== recoveryNode.id) {
-      this.path.unshift(recoveryNode);
-      this.pathIdx = 0;
+    if (recoveryNode) {
+      if (this.path.length > 0 && this.path[0].id === recoveryNode.id) {
+        this.pathIdx = 0;
+      } else {
+        this.path.unshift(recoveryNode);
+        this.pathIdx = 0;
+      }
     }
   }
 
   private enterChaseState(elapsed: number): void {
     if (this.state !== 'chase') {
-      this.audio.playAlertSting();
-      this.audio.playSnakeHiss(1.0);
-      this.lastHissAt = elapsed;
+      if (!this.isSilentHunting()) {
+        this.audio.playAlertSting();
+        this.audio.playSnakeHiss(1.0);
+        this.lastHissAt = elapsed;
+      }
       this.directChaseBlocked = false;
       this.directChaseCooldown = 0;
       this.lastChaseGoalId = null;
@@ -1156,7 +1486,9 @@ export class SnakeAIController {
       player.eyePos.z - this.position.z
     );
     const dist = _toPlayer.length();
-    const maxSightRange = player.flashlightOn ? 34 : player.isCrouching ? 16 : 24;
+    const tierSightBonus = this.progressionTier * 3.5;
+    const maxSightRange =
+      (player.flashlightOn ? 34 : player.isCrouching ? 16 : 24) + tierSightBonus;
     if (dist > maxSightRange) return false;
     if (dist < 1.35) return true;
 
@@ -1261,10 +1593,16 @@ export class SnakeAIController {
         const dist = Math.sqrt(distSq);
         const dot = dist > 0.05 ? (fwdX * dx + fwdZ * dz) / dist : 1;
         if (dot > 0.0 || dist < 2.35) {
+          const wasLocked = (door.lockedUntil ?? 0) > this.simElapsed;
+          if (wasLocked) door.lockedUntil = 0;
           door.isOpen = true;
           door.targetAngle = door.openAngle;
           door.collider.active = false;
-          this.audio.playDoor(true);
+          if (wasLocked) {
+            this.audio.playDoorSlam(door.center, true);
+          } else {
+            this.audio.playDoor(true);
+          }
         }
       }
     }
@@ -1510,11 +1848,11 @@ export class SnakeAIController {
     }
   }
 
-  private tryRotateYawSafely(targetYaw: number, t: number, maxPullback = 0.16): void {
+  private tryRotateYawSafely(targetYaw: number, t: number, maxPullback = 0.16): boolean {
     const nextYaw = this.lerpAngle(this.yaw, targetYaw, t);
     if (!this.collidesHeadSnoutAt(this.position.x, this.position.y, this.position.z, nextYaw)) {
       this.yaw = nextYaw;
-      return;
+      return true;
     }
 
     // Try slight partial turn fractions before falling back to pulling head slightly back around a tight corner
@@ -1522,24 +1860,35 @@ export class SnakeAIController {
       const partialYaw = this.lerpAngle(this.yaw, nextYaw, frac);
       if (!this.collidesHeadSnoutAt(this.position.x, this.position.y, this.position.z, partialYaw)) {
         this.yaw = partialYaw;
-        return;
+        return true;
       }
     }
 
     if (maxPullback > 0) {
-      const bx = -Math.sin(nextYaw);
-      const bz = -Math.cos(nextYaw);
+      const bxNext = -Math.sin(nextYaw);
+      const bzNext = -Math.cos(nextYaw);
+      const bxCur = -Math.sin(this.yaw);
+      const bzCur = -Math.cos(this.yaw);
       for (const pull of [maxPullback * 0.5, maxPullback]) {
-        const px = this.position.x + bx * pull;
-        const pz = this.position.z + bz * pull;
+        const px = this.position.x + bxNext * pull;
+        const pz = this.position.z + bzNext * pull;
         if (!this.collidesHeadSnoutAt(px, this.position.y, pz, nextYaw)) {
           this.position.x = px;
           this.position.z = pz;
           this.yaw = nextYaw;
-          return;
+          return true;
+        }
+        const cx = this.position.x + bxCur * pull;
+        const cz = this.position.z + bzCur * pull;
+        if (!this.collidesHeadSnoutAt(cx, this.position.y, cz, nextYaw)) {
+          this.position.x = cx;
+          this.position.z = cz;
+          this.yaw = nextYaw;
+          return true;
         }
       }
     }
+    return false;
   }
 
   /** Casts a snout-aware horizontal probe in yaw direction and returns hit fraction in [0..1]. */
@@ -1599,7 +1948,18 @@ export class SnakeAIController {
       }
     }
 
-    this.tryRotateYawSafely(desiredYaw, 1 - Math.exp(-13.4 * dt), Math.min(0.18, speed * dt * 1.1));
+    const rotated = this.tryRotateYawSafely(desiredYaw, 1 - Math.exp(-13.4 * dt), Math.min(0.22, speed * dt * 1.4));
+    if (!rotated && !onStairCorridor) {
+      // Coil head slightly backward away from doorframe/wall jamb so snout can clear the corner
+      const backStep = Math.min(0.20, speed * dt * 0.85);
+      const bx = this.position.x - Math.sin(this.yaw) * backStep;
+      const bz = this.position.z - Math.cos(this.yaw) * backStep;
+      if (!this.collidesHeadSnoutAt(bx, this.position.y, bz, this.yaw)) {
+        this.position.x = bx;
+        this.position.z = bz;
+        this.tryRotateYawSafely(desiredYaw, 1 - Math.exp(-13.4 * dt), Math.min(0.22, speed * dt * 1.4));
+      }
+    }
 
     const step = Math.min(dist, speed * dt);
     const subSteps = Math.max(1, Math.min(4, Math.ceil(step / 0.16)));
@@ -1668,42 +2028,93 @@ export class SnakeAIController {
     return this.findStairRampAt(x, y, z) !== null;
   }
 
+  private predictPlayerNextNode(pos: THREE.Vector3): NavNode | null {
+    const cur = this.findNearestNode(pos, true);
+    if (!cur) return null;
+    const curIdx = this.nodeIndexMap.get(cur.id);
+    if (curIdx !== undefined) {
+      const predictedNextIdx = this.edgeTransitions.get(curIdx);
+      if (predictedNextIdx !== undefined) {
+        const pred = this.allNavList[predictedNextIdx];
+        if (pred && !this.isNodeProtected(pred)) return pred;
+      }
+    }
+    if (this.lastKnownDir.lengthSq() > 0.1) {
+      let best: NavNode | null = null;
+      let bestAlign = -Infinity;
+      for (const nid of cur.neighbors) {
+        const nb = this.navNodes.get(nid);
+        if (!nb || this.isNodeProtected(nb)) continue;
+        const dx = nb.x - cur.x;
+        const dz = nb.z - cur.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.5) continue;
+        const align = (dx / d) * this.lastKnownDir.x + (dz / d) * this.lastKnownDir.z;
+        if (align > bestAlign) {
+          bestAlign = align;
+          best = nb;
+        }
+      }
+      if (best) return best;
+    }
+    return cur;
+  }
+
   /**
-   * Queues local hiding lockers, adjacent rooms, directional trail continuation, and stair exits
-   * around the last known player position. Never drops back to passive patrol.
+   * Queues local hiding lockers & under-desk hiding spots, adjacent rooms, directional trail continuation,
+   * and stair exits around the last known player position.
    */
-  private startSearchAround(pos: THREE.Vector3, elapsed: number): void {
+  private startSearchAround(pos: THREE.Vector3, elapsed: number, distToPlayer = 999): void {
     this.state = 'search';
     this.searchQueue = [];
     this.activeLockerTarget = null;
+    this.activeInspectSpotId = null;
     this.lockerInspectTimer = 0;
+    this.ambushActive = false;
+    this.ambushWaitTimer = 0;
     this.localSearchActive = true;
-    this.localSearchTimer = 5.0;
+    this.localSearchTimer = distToPlayer < 48 ? 6.5 : 5.0;
 
     const anchor = this.findNearestNode(pos);
     if (!anchor) {
       this.localSearchActive = false;
-      this.pickNextHuntPath(elapsed);
+      this.pickNextHuntPath(elapsed, distToPlayer);
       return;
     }
 
-    const lockerCandidates: Array<{ step: SearchStep; score: number }> = [];
+    const spotCandidates: Array<{ step: SearchStep; score: number }> = [];
     for (const locker of this.lockers) {
       if (Math.abs(locker.exitPos.y - pos.y) > 2.2) continue;
       const d = Math.hypot(locker.exitPos.x - pos.x, locker.exitPos.z - pos.z);
-      if (d < 16) {
+      if (d < 18) {
         const nearestNode = this.findNearestNode(locker.exitPos);
         if (nearestNode) {
-          lockerCandidates.push({
-            step: { node: nearestNode, inspectLockerPos: locker.exitPos },
-            score: d,
+          const uses = this.hidingUsageMap.get(locker.id) ?? 0;
+          spotCandidates.push({
+            step: { node: nearestNode, inspectLockerPos: locker.exitPos, inspectSpotId: locker.id },
+            score: d - uses * 3.8,
           });
         }
       }
     }
-    lockerCandidates.sort((a, b) => a.score - b.score);
-    for (let i = 0; i < Math.min(2, lockerCandidates.length); i++) {
-      this.searchQueue.push(lockerCandidates[i].step);
+    for (const hs of this.hideSpots) {
+      if (Math.abs(hs.exitPos.y - pos.y) > 2.2) continue;
+      const d = Math.hypot(hs.exitPos.x - pos.x, hs.exitPos.z - pos.z);
+      if (d < 18) {
+        const nearestNode = this.findNearestNode(hs.exitPos);
+        if (nearestNode) {
+          const uses = this.hidingUsageMap.get(hs.id) ?? 0;
+          spotCandidates.push({
+            step: { node: nearestNode, inspectLockerPos: hs.exitPos, inspectSpotId: hs.id },
+            score: d - uses * 3.8,
+          });
+        }
+      }
+    }
+    spotCandidates.sort((a, b) => a.score - b.score);
+    const maxSpotsToCheck = distToPlayer < 48 ? 3 : 2;
+    for (let i = 0; i < Math.min(maxSpotsToCheck, spotCandidates.length); i++) {
+      this.searchQueue.push(spotCandidates[i].step);
     }
 
     const hasHeading = this.lastKnownDir.lengthSq() > 0.1;
@@ -1732,14 +2143,45 @@ export class SnakeAIController {
       this.searchQueue.push({ node: roomCandidates[i].node });
     }
 
-    this.advanceSearchQueue(elapsed);
+    this.advanceSearchQueue(elapsed, distToPlayer);
   }
 
-  public pickNextHuntPath(elapsed: number): void {
+  public pickNextHuntPath(elapsed: number, distToPlayer = 999, playerPos?: THREE.Vector3): void {
     this.state = 'search';
     const curFloor = this.getFloorAt(this.position.y);
 
-    if (elapsed >= this.nextFloorSwitchAt || this.roomsSearchedOnFloor >= 3) {
+    // Feature 1: Ambush near frequently visited corridor/door when player is inside campus & cooldown elapsed
+    if (
+      distToPlayer < 48 &&
+      playerPos &&
+      this.nextAmbushCooldown <= 0 &&
+      Math.random() < 0.28 + this.difficultyLevel * 0.28 + this.progressionTier * 0.08
+    ) {
+      const pred = this.predictPlayerNextNode(playerPos);
+      let bestAmbush: NavNode | null = null;
+      let bestHeat = 0.6;
+      for (let i = 0; i < this.allNavList.length; i++) {
+        const n = this.allNavList[i];
+        if (this.isNodeProtected(n) || n.id.includes('stair')) continue;
+        const dP = Math.hypot(n.x - playerPos.x, n.z - playerPos.z);
+        if (dP < 9 || dP > 32) continue;
+        const heat = this.nodePlayerHeat[i] + (pred && pred.id === n.id ? 6.0 : 0);
+        if (heat > bestHeat) {
+          bestHeat = heat;
+          bestAmbush = n;
+        }
+      }
+      if (bestAmbush && this.planPathToNode(bestAmbush.id, elapsed)) {
+        this.currentHuntGoalId = bestAmbush.id;
+        this.ambushActive = true;
+        this.ambushWaitTimer = 0;
+        this.nextAmbushCooldown = THREE.MathUtils.lerp(28, 13, Math.min(1, this.difficultyLevel + this.progressionTier * 0.12));
+        return;
+      }
+    }
+    this.ambushActive = false;
+
+    if (elapsed >= this.nextFloorSwitchAt || this.roomsSearchedOnFloor >= 3 - Math.min(1, this.progressionTier)) {
       const otherFloors = ([1, 2, 3] as const).filter((f) => f !== this.patrolFloorTarget);
       this.patrolFloorTarget = otherFloors[Math.floor(Math.random() * otherFloors.length)];
       this.nextFloorSwitchAt = elapsed + 22 + Math.random() * 16;
@@ -1765,6 +2207,10 @@ export class SnakeAIController {
           score += 145;
         } else if (n.floor !== curFloor && elapsed - this.floorEnteredAt > 24) {
           score += 95;
+        }
+        // Subtle heat bias toward routes the player frequents when close enough
+        if (distToPlayer < 80 && this.nodePlayerHeat[i] > 0.25) {
+          score += Math.min(48, this.nodePlayerHeat[i] * (4.2 + this.difficultyLevel * 3.0));
         }
         if (this.hasLastKnown) {
           const dKnown = Math.hypot(n.x - this.lastKnownPos.x, n.z - this.lastKnownPos.z);
@@ -1959,7 +2405,12 @@ export class SnakeAIController {
           const sameLevel = Math.abs(result[0].y - this.position.y) < 1.5;
           const behind3D = toStartX * segX + toStartY * segY + toStartZ * segZ < 0;
           const behind2D = toStartX * segX + toStartZ * segZ < 0;
-          this.pathIdx = (onStair ? behind3D : sameLevel && behind2D) ? 1 : 0;
+          const skipFirst = onStair
+            ? behind3D
+            : sameLevel &&
+              behind2D &&
+              this.hasDirectClearance(this.position, _targetVec.set(result[1].x, result[1].y, result[1].z));
+          this.pathIdx = skipFirst ? 1 : 0;
         } else {
           this.pathIdx = 0;
         }
@@ -1976,7 +2427,9 @@ export class SnakeAIController {
 
         const neighbor = this.allNavList[nIdx];
         if (nIdx !== goalIdx && this.isNodeProtected(neighbor)) continue;
-        const penalty = nIdx !== goalIdx && this.blockedUntilArr[nIdx] > elapsed ? 120 : 0;
+        const penalty =
+          (nIdx !== goalIdx && this.blockedUntilArr[nIdx] > elapsed ? 120 : 0) +
+          (nIdx !== goalIdx && nIdx === this.flankPenaltyNodeIdx ? 28 : 0);
         const stepCost =
           Math.hypot(neighbor.x - current.x, neighbor.y - current.y, neighbor.z - current.z) +
           penalty;

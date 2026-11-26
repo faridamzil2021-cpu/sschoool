@@ -7,12 +7,34 @@ import { PlayerCharacterModel } from '../player/playerAvatar';
 import { PlayerController } from '../player/playerController';
 import { buildSchoolWorld, BuiltSchool } from '../school/schoolBuilder';
 import { buildSchoolBlueprint, SchoolBlueprint } from '../school/schoolLayout';
+import { HallwayTrapSystem } from '../school/hallwayTraps';
+import {
+  ChangingWallMessagesSystem,
+  CursedKeyInteractable,
+  HauntedMirrorSystem,
+  MysteriousPhoneController,
+  PsychCollectiblesSystem,
+} from '../school/psychologicalProps';
+import { PuzzleSystem, PuzzleTerminalInteractable } from '../school/puzzleSystem';
+import { CeilingCollapseSystem, ChangingCorridorsSystem } from '../school/schoolAnomalies';
+import { SurfaceHazardSystem } from '../school/surfaceHazards';
 import { SnakeAIController } from '../snake/snakeAI';
 import { GiantSnakeModel } from '../snake/snakeModel';
-import { GamePhase, GraphicsQuality, HudSnapshot, InteractActionKind, ProtectedKeyRoom } from '../types';
+import {
+  CaptureDeathVariant,
+  FakeKeycardInteractable,
+  GamePhase,
+  GraphicsQuality,
+  HideSpotInteractable,
+  HudSnapshot,
+  InteractActionKind,
+  ProtectedKeyRoom,
+} from '../types';
+import { HauntedDollSystem } from './HauntedDoll';
 import { HorrorDirector } from './HorrorDirector';
 import { ShadowWatcher } from './ShadowWatcher';
 import { SnakeCaptureCinematic } from './SnakeCaptureCinematic';
+import { WatchingShadowSystem } from './WatchingShadow';
 
 const BEST_TIME_KEY = 'snake_school_best_escape_s';
 const QUALITY_STORAGE_KEY = 'snake_school_quality_v1';
@@ -105,6 +127,30 @@ export class GameEngine {
   private envRT: THREE.WebGLRenderTarget | null = null;
   private shadowWatcher: ShadowWatcher | null = null;
   private horrorDirector = new HorrorDirector();
+  private surfaceHazards: SurfaceHazardSystem | null = null;
+  private puzzleSystem: PuzzleSystem | null = null;
+  private hallwayTraps: HallwayTrapSystem | null = null;
+  private hauntedDoll: HauntedDollSystem | null = null;
+  private watchingShadow: WatchingShadowSystem | null = null;
+  private hauntedMirrors: HauntedMirrorSystem | null = null;
+  private changingWallMessages: ChangingWallMessagesSystem | null = null;
+  private psychCollectibles: PsychCollectiblesSystem | null = null;
+  private phoneController = new MysteriousPhoneController();
+  private changingCorridors: ChangingCorridorsSystem | null = null;
+  private ceilingCollapses: CeilingCollapseSystem | null = null;
+  private cursedKeysCollected = 0;
+  private lastDeathVariant: CaptureDeathVariant | null = null;
+  private hideSpots: HideSpotInteractable[] = [];
+  private fogMistGroup: THREE.Group | null = null;
+  private fogMistMeshes: THREE.Mesh[] = [];
+  private fogMistMat: THREE.MeshBasicMaterial | null = null;
+  private fogMistGeo: THREE.PlaneGeometry | null = null;
+  private fogMistTex: THREE.CanvasTexture | null = null;
+  private activePuzzle: PuzzleTerminalInteractable | null = null;
+  private difficultyLevel = 0.15;
+  private currentFogIntensity = 0;
+  private trapStunProgress = 0;
+  private baseFogDensity = 0.0175;
 
   private phase: GamePhase = 'loading';
   private loadingProgress = 0;
@@ -127,7 +173,7 @@ export class GameEngine {
   private progressionTier: 0 | 1 | 2 | 3 = 0;
   private triggeredProgressionTiers = new Set<number>();
   private escapeCountdownRemaining: number | null = null;
-  private readonly escapeCountdownMax = 55;
+  private readonly escapeCountdownMax = 65;
   private showcaseMode:
     | 'front'
     | 'face'
@@ -143,6 +189,7 @@ export class GameEngine {
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private onContextIssue: (lost: boolean) => void;
   private onMapToggle: () => void;
+  private onClueLogToggle: () => void;
 
   constructor(
     container: HTMLElement,
@@ -150,7 +197,8 @@ export class GameEngine {
     initialTouchMode: boolean,
     onHudUpdate: (snapshot: HudSnapshot) => void,
     onContextIssue: (lost: boolean) => void,
-    onMapToggle: () => void = () => {}
+    onMapToggle: () => void = () => {},
+    onClueLogToggle: () => void = () => {}
   ) {
     this.container = container;
     this.quality = initialQuality;
@@ -158,6 +206,7 @@ export class GameEngine {
     this.onHudUpdate = onHudUpdate;
     this.onContextIssue = onContextIssue;
     this.onMapToggle = onMapToggle;
+    this.onClueLogToggle = onClueLogToggle;
     this.isSoftwareGl = detectSoftwareGl();
 
     // Lightweight renderer initialization only (heavy build work happens asynchronously in stages)
@@ -181,12 +230,11 @@ export class GameEngine {
       initialQuality === 'low' ? 0.16 : initialQuality === 'medium' ? 0.20 : 0.24;
 
     // Deep nocturnal horror atmosphere & oppressive depth fog (keeps doors, stairs & lockers readable)
+    this.baseFogDensity =
+      initialQuality === 'low' ? 0.021 : initialQuality === 'medium' ? 0.0175 : 0.0155;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x03050a);
-    this.scene.fog = new THREE.FogExp2(
-      0x04070c,
-      initialQuality === 'low' ? 0.021 : initialQuality === 'medium' ? 0.0175 : 0.0155
-    );
+    this.scene.fog = new THREE.FogExp2(0x04070c, this.baseFogDensity);
 
     const aspect =
       (container.clientWidth || window.innerWidth) /
@@ -326,6 +374,8 @@ export class GameEngine {
         this.snakeAI,
         () =>
           this.phase === 'playing' &&
+          this.activePuzzle === null &&
+          !this.phoneController.phoneOpen &&
           !(this.captureCinematic?.isActive() ?? false) &&
           this.snakeAI !== null &&
           this.snakeAI.state !== 'swallow',
@@ -335,6 +385,73 @@ export class GameEngine {
           this.handleKeycardProgression(collectedCount, playerPos, floor),
         () => this.handleEscaped()
       );
+
+      // Extreme Horror Update modules: Surface Hazards, Fake Keys & Puzzles, Hallway Traps, Haunted Doll, Hide Spots & Mist Planes
+      this.surfaceHazards = new SurfaceHazardSystem();
+      this.scene.add(this.surfaceHazards.root);
+
+      this.puzzleSystem = new PuzzleSystem();
+      this.scene.add(this.puzzleSystem.root);
+
+      this.hallwayTraps = new HallwayTrapSystem();
+      this.scene.add(this.hallwayTraps.root);
+
+      this.hauntedDoll = new HauntedDollSystem();
+      this.scene.add(this.hauntedDoll.root);
+
+      // Extreme Psychological Horror Update modules
+      this.watchingShadow = new WatchingShadowSystem();
+      this.scene.add(this.watchingShadow.root);
+
+      this.hauntedMirrors = new HauntedMirrorSystem();
+      this.scene.add(this.hauntedMirrors.root);
+
+      this.changingWallMessages = new ChangingWallMessagesSystem();
+      this.scene.add(this.changingWallMessages.root);
+
+      this.psychCollectibles = new PsychCollectiblesSystem();
+      this.scene.add(this.psychCollectibles.root);
+
+      this.changingCorridors = new ChangingCorridorsSystem(
+        this.school.colliders,
+        this.school.collidersByFloor
+      );
+      this.scene.add(this.changingCorridors.root);
+
+      this.ceilingCollapses = new CeilingCollapseSystem(
+        this.school.colliders,
+        this.school.collidersByFloor
+      );
+      this.scene.add(this.ceilingCollapses.root);
+
+      this.hideSpots = this.createUnderDeskAndAlcoveHideSpots();
+      this.buildCorridorFogMistPlanes();
+
+      this.snakeAI.setHideSpots(this.hideSpots);
+      this.snakeAI.setOnHiddenPlayerFound(() => {
+        this.player?.forceExitHiding('THE SERPENT FOUND YOUR HIDING SPOT — RUN!');
+        this.pushHud(true);
+      });
+
+      this.player.setSurfaceHazards(this.surfaceHazards);
+      this.player.setHideSpots(this.hideSpots);
+      this.player.setPuzzleSystem(
+        this.puzzleSystem,
+        (term) => this.openPuzzleTerminal(term),
+        () => this.pushHud(true),
+        (fk) => this.handleFakeKeyTriggered(fk)
+      );
+      this.player.setPsychCollectibles(this.psychCollectibles, {
+        onBatteryPickup: () => this.pushHud(true),
+        onPhonePickup: () => {
+          this.phoneController.pickupPhone(this.elapsed, this.audio);
+          this.pushHud(true);
+        },
+        onCursedKeyPickup: (ck) => this.handleCursedKeyPickup(ck),
+        onPhoneTrigger: () => this.togglePhone(),
+        hasPhoneCheck: () => this.phoneController.hasPhone,
+      });
+      this.player.setOnClueLogTrigger(() => this.onClueLogToggle());
 
       this.playerAvatar = new PlayerCharacterModel();
       this.scene.add(this.playerAvatar.root);
@@ -447,6 +564,25 @@ export class GameEngine {
     this.captureCinematic?.reset();
     this.school.elevator.reset();
     this.horrorDirector.reset();
+    this.difficultyLevel = 0.12;
+    this.currentFogIntensity = 0;
+    this.trapStunProgress = 0;
+    this.activePuzzle = null;
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density = this.baseFogDensity;
+    }
+    this.puzzleSystem?.reset();
+    this.hallwayTraps?.reset(0.15);
+    this.hauntedDoll?.reset();
+    this.watchingShadow?.reset();
+    this.hauntedMirrors?.reset();
+    this.changingWallMessages?.reset();
+    this.psychCollectibles?.reset();
+    this.phoneController.reset();
+    this.changingCorridors?.reset();
+    this.ceilingCollapses?.reset();
+    this.cursedKeysCollected = 0;
+    this.lastDeathVariant = null;
     this.shadowWatcher?.hide();
     this.scene.environmentIntensity = this.baseEnvIntensity;
     this.school.elevator.setHorrorMode(true, () => {
@@ -459,6 +595,7 @@ export class GameEngine {
     });
     this.playerAvatar?.setHidden();
     this.snakeAI.reset();
+    this.snakeAI.setDifficulty(this.difficultyLevel);
     this.school.updateDynamicLights(this.camera.position);
 
     this.setLoadStage(90, 'Warming first-person frame…');
@@ -508,6 +645,12 @@ export class GameEngine {
     this.escapeCountdownRemaining = null;
     this.captureCinematic?.reset();
     this.horrorDirector.reset();
+    this.watchingShadow?.reset();
+    this.phoneController.reset();
+    this.changingCorridors?.reset();
+    this.ceilingCollapses?.reset();
+    this.cursedKeysCollected = 0;
+    this.lastDeathVariant = null;
     this.shadowWatcher?.hide();
     this.scene.environmentIntensity = this.baseEnvIntensity;
     if (this.player) {
@@ -560,8 +703,9 @@ export class GameEngine {
       this.captureCinematic?.setQuality(q, this.isSoftwareGl);
       this.captureCinematic?.onResize(this.camera.aspect, farDist);
 
+      this.baseFogDensity = q === 'low' ? 0.021 : q === 'medium' ? 0.0175 : 0.0155;
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.density = q === 'low' ? 0.021 : q === 'medium' ? 0.0175 : 0.0155;
+        this.scene.fog.density = this.baseFogDensity;
       }
 
       this.baseEnvIntensity = q === 'low' ? 0.16 : q === 'medium' ? 0.20 : 0.24;
@@ -633,6 +777,26 @@ export class GameEngine {
     this.progressionTier = tier;
     this.snakeAI.setProgressionTier(tier);
     this.snakeAI.revealPlayerPosition(playerPos, this.elapsed, tier >= 2);
+    this.changingWallMessages?.onKeyCollected(tier);
+    this.changingCorridors?.triggerLayoutShift(
+      this.elapsed,
+      playerPos,
+      this.snakeAI.position,
+      this.school,
+      this.audio,
+      (pos, radius, dur) => this.snakeAI?.markAreaTemporarilyBlocked(pos, radius, dur, this.elapsed)
+    );
+    if (this.phoneController.hasPhone) {
+      this.phoneController.pushMessage(
+        'UNKNOWN',
+        tier >= 3
+          ? 'ALL SEALS BROKEN. IT IS CHARGING NOW — GET TO THE EXIT!'
+          : `IT FELT KEYCARD ${tier}. SPEED AND SENSES INCREASED.`,
+        'predictive',
+        this.elapsed,
+        this.audio
+      );
+    }
 
     if (tier === 3 && this.escapeCountdownRemaining === null) {
       this.escapeCountdownRemaining = this.escapeCountdownMax;
@@ -664,6 +828,8 @@ export class GameEngine {
       elevatorStalled: this.school.elevator.isStalled,
       school: this.school,
       audio: this.audio,
+      onBellAggressionSpike: (dur, boost) =>
+        this.snakeAI?.triggerTemporaryAggression(dur, boost, this.elapsed),
     });
 
     this.pushHud(true);
@@ -729,6 +895,235 @@ export class GameEngine {
       this.school.elevator.toggleDoors();
       this.pushHud(true);
     }
+  }
+
+  private openPuzzleTerminal(term: PuzzleTerminalInteractable): void {
+    this.activePuzzle = term;
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.pushHud(true);
+  }
+
+  public submitPuzzleAnswer(puzzleId: string, answer: string): { ok: boolean; msg: string } {
+    if (!this.puzzleSystem) return { ok: false, msg: 'System unavailable' };
+    const res = this.puzzleSystem.submitAnswer(puzzleId, answer);
+    if (res.ok) {
+      this.audio.playPuzzleUnlock();
+      this.player?.setStatusBanner('Security Seal Disengaged — Keycard Accessible!', 4.5);
+      this.activePuzzle = null;
+    } else {
+      this.audio.playPuzzleError();
+      if (this.player) {
+        this.snakeAI?.notifyNoise(this.player.position, 20);
+      }
+    }
+    this.pushHud(true);
+    return res;
+  }
+
+  public closePuzzleModal(): void {
+    this.activePuzzle = null;
+    this.pushHud(true);
+  }
+
+  public togglePhone(): void {
+    if (!this.phoneController.hasPhone || this.phase !== 'playing') return;
+    const opened = this.phoneController.toggleOpen();
+    if (opened && document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.pushHud(true);
+  }
+
+  public closePhoneModal(): void {
+    this.phoneController.close();
+    this.pushHud(true);
+  }
+
+  public reloadBattery(): void {
+    if (!this.player || this.phase !== 'playing') return;
+    this.player.reloadBattery();
+    this.pushHud(true);
+  }
+
+  private handleCursedKeyPickup(ck: CursedKeyInteractable): void {
+    this.cursedKeysCollected++;
+    this.horrorDirector.addVibrationImpulse(0.75, 2.2);
+    this.school?.triggerLightEventAt(ck.position, 'corridor_red', 6.5, this.elapsed);
+    this.snakeAI?.triggerTemporaryAggression(12.0, 1.13, this.elapsed);
+    this.snakeAI?.notifyNoise(ck.position, 44);
+    // Relic side-effect: unjams locked interior doors across the floor
+    if (this.school) {
+      for (const d of this.school.doors) {
+        if (!d.isExitDoor) {
+          d.lockedUntil = undefined;
+        }
+      }
+    }
+    if (this.phoneController.hasPhone) {
+      this.phoneController.pushMessage(
+        'UNKNOWN',
+        'YOU SHOULD NOT HAVE TOUCHED THAT RELIC. IT IS RAGING.',
+        'threat',
+        this.elapsed,
+        this.audio
+      );
+    }
+    this.pushHud(true);
+  }
+
+  private handleFakeKeyTriggered(fk: FakeKeycardInteractable): void {
+    this.audio.playFakeKeyTrapSting();
+    this.audio.playSnakeHiss(1.05);
+    this.horrorDirector.addVibrationImpulse(0.68, 1.3);
+    this.school?.triggerLightEventAt(fk.position, 'corridor_red', 4.5, this.elapsed);
+    this.snakeAI?.notifyNoise(fk.position, 55);
+    this.pushHud(true);
+  }
+
+  private createUnderDeskAndAlcoveHideSpots(): HideSpotInteractable[] {
+    return [
+      {
+        id: 'spot_f1_rec_desk',
+        label: '1F Reception Desk',
+        kind: 'desk',
+        floor: 1,
+        center: new THREE.Vector3(-6.5, 0, 29.0),
+        hidePos: new THREE.Vector3(-6.5, 0, 29.0),
+        exitPos: new THREE.Vector3(-6.5, 0, 27.6),
+        hideYaw: Math.PI,
+      },
+      {
+        id: 'spot_f1_caf_table',
+        label: '1F Cafeteria Booth',
+        kind: 'desk',
+        floor: 1,
+        center: new THREE.Vector3(31.0, 0, -33.0),
+        hidePos: new THREE.Vector3(31.0, 0, -33.0),
+        exitPos: new THREE.Vector3(31.0, 0, -31.6),
+        hideYaw: 0,
+      },
+      {
+        id: 'spot_f1_rm101_alc',
+        label: '1F Room 101 Alcove',
+        kind: 'alcove',
+        floor: 1,
+        center: new THREE.Vector3(-63.5, 0, 8.0),
+        hidePos: new THREE.Vector3(-63.5, 0, 8.0),
+        exitPos: new THREE.Vector3(-62.0, 0, 8.0),
+        hideYaw: Math.PI / 2,
+      },
+      {
+        id: 'spot_f2_rm201_desk',
+        label: '2F Room 201 Desk',
+        kind: 'desk',
+        floor: 2,
+        center: new THREE.Vector3(-8.0, 5, 31.0),
+        hidePos: new THREE.Vector3(-8.0, 5, 31.0),
+        exitPos: new THREE.Vector3(-8.0, 5, 29.6),
+        hideYaw: Math.PI,
+      },
+      {
+        id: 'spot_f2_lib_alc',
+        label: '2F Library Alcove',
+        kind: 'alcove',
+        floor: 2,
+        center: new THREE.Vector3(41.0, 5, -34.0),
+        hidePos: new THREE.Vector3(41.0, 5, -34.0),
+        exitPos: new THREE.Vector3(39.6, 5, -34.0),
+        hideYaw: -Math.PI / 2,
+      },
+      {
+        id: 'spot_f2_rm204_desk',
+        label: '2F Room 204 Desk',
+        kind: 'desk',
+        floor: 2,
+        center: new THREE.Vector3(63.5, 5, 8.0),
+        hidePos: new THREE.Vector3(63.5, 5, 8.0),
+        exitPos: new THREE.Vector3(62.0, 5, 8.0),
+        hideYaw: -Math.PI / 2,
+      },
+      {
+        id: 'spot_f3_phys_bench',
+        label: '3F Physics Bench',
+        kind: 'desk',
+        floor: 3,
+        center: new THREE.Vector3(-39.0, 10, -34.0),
+        hidePos: new THREE.Vector3(-39.0, 10, -34.0),
+        exitPos: new THREE.Vector3(-37.6, 10, -34.0),
+        hideYaw: Math.PI / 2,
+      },
+      {
+        id: 'spot_f3_art_alc',
+        label: '3F Art Studio Alcove',
+        kind: 'alcove',
+        floor: 3,
+        center: new THREE.Vector3(-8.0, 10, 34.0),
+        hidePos: new THREE.Vector3(-8.0, 10, 34.0),
+        exitPos: new THREE.Vector3(-8.0, 10, 32.6),
+        hideYaw: Math.PI,
+      },
+      {
+        id: 'spot_f3_arch_alc',
+        label: '3F Archive Alcove',
+        kind: 'alcove',
+        floor: 3,
+        center: new THREE.Vector3(41.0, 10, -32.0),
+        hidePos: new THREE.Vector3(41.0, 10, -32.0),
+        exitPos: new THREE.Vector3(39.6, 10, -32.0),
+        hideYaw: -Math.PI / 2,
+      },
+    ];
+  }
+
+  private buildCorridorFogMistPlanes(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+      grad.addColorStop(0, 'rgba(180, 200, 215, 0.42)');
+      grad.addColorStop(0.55, 'rgba(130, 152, 170, 0.16)');
+      grad.addColorStop(1, 'rgba(90, 110, 128, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+    }
+    this.fogMistTex = new THREE.CanvasTexture(canvas);
+    this.fogMistMat = new THREE.MeshBasicMaterial({
+      map: this.fogMistTex,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.fogMistGeo = new THREE.PlaneGeometry(7.2, 3.6);
+    this.fogMistGroup = new THREE.Group();
+    this.fogMistGroup.name = 'DynamicFogMistPlanes';
+
+    const mistSpots: Array<[number, number, number]> = [
+      [-38.0, 1.5, -2.0],
+      [-35.5, 1.5, 18.0],
+      [0.0, 1.5, -24.5],
+      [0.0, 6.5, -17.5],
+      [35.5, 6.5, -18.0],
+      [-35.5, 6.5, 18.0],
+      [-35.5, 11.5, -18.0],
+      [35.5, 11.5, -18.0],
+      [0.0, 11.5, 17.5],
+    ];
+    for (let i = 0; i < mistSpots.length; i++) {
+      const [x, y, z] = mistSpots[i];
+      const m = new THREE.Mesh(this.fogMistGeo, this.fogMistMat);
+      m.position.set(x, y, z);
+      m.userData.baseX = x;
+      m.userData.baseZ = z;
+      m.userData.phase = i * 1.1;
+      this.fogMistGroup.add(m);
+      this.fogMistMeshes.push(m);
+    }
+    this.scene.add(this.fogMistGroup);
   }
 
   private computePixelRatio(): number {
@@ -833,6 +1228,17 @@ export class GameEngine {
       return;
     }
 
+    this.puzzleSystem?.updateVisuals(this.elapsed);
+
+    const rawDiff =
+      0.10 +
+      this.player.keycardsCollected * 0.22 +
+      (this.puzzleSystem?.getSolvedCount() ?? 0) * 0.08 +
+      Math.min(0.24, this.runTime / 420);
+    this.difficultyLevel =
+      this.progressionTier >= 3 ? 1.0 : THREE.MathUtils.clamp(rawDiff, 0.1, 1.0);
+    this.snakeAI.setDifficulty(this.difficultyLevel);
+
     this.player.flashlight.visible = true;
     const elevStep = this.school.elevator.update(dt, this.player.position);
     if (Math.abs(elevStep.deltaY) > 1e-5) {
@@ -843,7 +1249,36 @@ export class GameEngine {
       this.horrorDirector.addVibrationImpulse(elevImpulse, 0.7);
     }
 
-    const playerResult = this.player.update(dt);
+    if (this.hallwayTraps) {
+      const trapRes = this.hallwayTraps.update(
+        dt,
+        this.elapsed,
+        this.player.position,
+        this.player.isHiding,
+        this.player.isCrouching,
+        this.difficultyLevel,
+        this.audio,
+        (pos, radius) => this.snakeAI?.notifyNoise(pos, radius)
+      );
+      this.player.setTrapMovementScale(trapRes.movementScale);
+      this.trapStunProgress = THREE.MathUtils.clamp(trapRes.stunRemaining / 1.4, 0, 1);
+      if (trapRes.cameraShake > 0.01) {
+        this.horrorDirector.addVibrationImpulse(trapRes.cameraShake, 0.5);
+      }
+      if (trapRes.triggeredBanner) {
+        this.player.setStatusBanner(trapRes.triggeredBanner, 3.2);
+      }
+    }
+
+    this.hauntedDoll?.update(
+      dt,
+      this.camera,
+      this.school.collidersByFloor,
+      this.difficultyLevel,
+      this.audio
+    );
+
+    const playerResult = this.player.update(dt, this.elapsed);
     if (playerResult.escaped) {
       this.handleEscaped();
       return;
@@ -873,6 +1308,78 @@ export class GameEngine {
       _camRightVec.z
     );
 
+    this.psychCollectibles?.update(this.elapsed);
+    this.hauntedMirrors?.update(
+      dt,
+      this.elapsed,
+      this.player.position,
+      this.player.yaw,
+      _camForwardVec,
+      this.player.flashlightOn,
+      this.audio
+    );
+    this.changingWallMessages?.update(
+      dt,
+      this.player.position,
+      playerResult.floor,
+      _camForwardVec,
+      playerResult.zoneName
+    );
+    this.watchingShadow?.update(
+      dt,
+      this.elapsed,
+      this.player.position,
+      this.player.yaw,
+      playerResult.floor,
+      _camForwardVec,
+      this.school.collidersByFloor,
+      this.audio,
+      this.horrorDirector.isSupernaturalBlackoutActive() || this.player.isHiding
+    );
+    this.changingCorridors?.update(
+      this.elapsed,
+      this.player.position,
+      this.snakeAI.position,
+      this.school,
+      this.audio,
+      (pos, radius, dur) => this.snakeAI?.markAreaTemporarilyBlocked(pos, radius, dur, this.elapsed)
+    );
+    this.ceilingCollapses?.update(
+      this.elapsed,
+      this.player.position,
+      playerResult.floor,
+      this.audio,
+      {
+        onPlayerHit: (zone) => {
+          this.horrorDirector.addVibrationImpulse(0.65, 1.1);
+          this.player?.setTrapMovementScale(0.45);
+          this.player?.setStatusBanner(
+            `Ceiling collapsed in ${zone.floor}F corridor — detour around rubble!`,
+            4.0
+          );
+          const dx = this.player!.position.x - zone.position.x;
+          const dz = this.player!.position.z - zone.position.z;
+          const len = Math.max(0.01, Math.hypot(dx, dz));
+          this.player!.position.x += (dx / len) * 1.8;
+          this.player!.position.z += (dz / len) * 1.8;
+        },
+        onCollapseImpact: (zone) => {
+          this.horrorDirector.addVibrationImpulse(0.32, 0.7);
+          this.snakeAI?.markAreaTemporarilyBlocked(zone.position, 2.8, 24.0, this.elapsed);
+          this.snakeAI?.notifyNoise(zone.position, 28);
+        },
+      }
+    );
+    this.phoneController.update(
+      dt,
+      this.elapsed,
+      playerResult.floor,
+      this.snakeAI.position,
+      this.snakeAI.state,
+      this.player.keycardsCollected,
+      this.audio
+    );
+
     this.horrorDirector.update(dt, this.elapsed, {
       playerPos: this.player.position,
       playerYaw: this.player.yaw,
@@ -895,7 +1402,36 @@ export class GameEngine {
       elevatorStalled: this.school.elevator.isStalled,
       school: this.school,
       audio: this.audio,
+      difficultyLevel: this.difficultyLevel,
+      onBellAggressionSpike: (dur, boost) =>
+        this.snakeAI?.triggerTemporaryAggression(dur, boost, this.elapsed),
     });
+    this.audio.updateFinalChaseAudio(dt, this.elapsed, this.progressionTier >= 3);
+
+    const fogMult = this.horrorDirector.getFogMultiplier(
+      this.player.position,
+      this.elapsed,
+      this.difficultyLevel
+    );
+    this.currentFogIntensity = THREE.MathUtils.clamp((fogMult - 1.0) / 1.45, 0, 1);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density = THREE.MathUtils.damp(
+        this.scene.fog.density,
+        this.baseFogDensity * fogMult,
+        2.5,
+        dt
+      );
+    }
+    if (this.fogMistMat) {
+      this.fogMistMat.opacity = 0.08 + this.currentFogIntensity * 0.14;
+      for (let i = 0; i < this.fogMistMeshes.length; i++) {
+        const m = this.fogMistMeshes[i];
+        const ph = (m.userData.phase as number) ?? i;
+        m.position.x = (m.userData.baseX as number) + Math.sin(this.elapsed * 0.35 + ph) * 1.1;
+        m.position.z = (m.userData.baseZ as number) + Math.cos(this.elapsed * 0.28 + ph) * 1.1;
+        m.rotation.y = this.player.yaw;
+      }
+    }
 
     const blackoutFactor = this.horrorDirector.getBlackoutFactor();
     const violentFlicker = this.horrorDirector.getViolentFlickerFactor();
@@ -909,7 +1445,8 @@ export class GameEngine {
           : blackoutFactor > 0.2
           ? 0.92 + Math.sin(this.elapsed * 37) * 0.08
           : 1.0;
-      this.player.flashlight.intensity = baseBeam * sputter;
+      this.player.flashlight.intensity =
+        baseBeam * sputter * this.player.flashlightSputterFactor;
     } else {
       this.player.flashlight.intensity = 0;
     }
@@ -924,6 +1461,8 @@ export class GameEngine {
       flashlightOn: this.player.flashlightOn,
       cameraForward: _camForwardVec,
       cameraFovDeg: this.camera.fov,
+      hidingSpotId: this.player.activeHidingSpotId,
+      recentNoiseAt: this.player.lastLoudNoiseAt,
     };
 
     const snakeRes = this.snakeAI.update(dt, this.elapsed, playerPercept);
@@ -986,6 +1525,8 @@ export class GameEngine {
     this.audio.stopActiveChaseAudio();
     this.audio.updateElevatorMotor(false, 0, false, false);
     this.shadowWatcher?.hide();
+    this.watchingShadow?.hide();
+    this.phoneController.close();
     this.scene.environmentIntensity = this.baseEnvIntensity * 0.72;
     this.school.elevator.setBlackoutDim(0);
     this.playerAvatar?.setHidden();
@@ -1022,6 +1563,7 @@ export class GameEngine {
         }
       },
     });
+    this.lastDeathVariant = this.captureCinematic.getVariant();
     this.pushHud(true);
   }
 
@@ -1247,6 +1789,32 @@ export class GameEngine {
       touchMode: this.touchMode,
       quality: this.quality,
       muted: this.audio.isMuted(),
+      clues: [...(this.puzzleSystem?.collectedClues ?? [])],
+      activePuzzle: this.puzzleSystem?.toActivePuzzleState(this.activePuzzle) ?? null,
+      puzzlesSolved: this.puzzleSystem?.getSolvedCount() ?? 0,
+      totalPuzzles: this.puzzleSystem?.terminals.length ?? 2,
+      difficultyLevel: this.difficultyLevel,
+      trapStunProgress: this.trapStunProgress,
+      powerOutageActive: this.horrorDirector.isPowerOutageActive(),
+      fogIntensity: this.currentFogIntensity,
+      hidingSuspicion: this.player?.isHiding
+        ? this.snakeAI?.getHidingSpotSuspicion(this.player.activeHidingSpotId) ?? 0
+        : 0,
+      batteryPct: this.player?.batteryPct ?? 100,
+      spareBatteries: this.player?.spareBatteries ?? 0,
+      flashlightFlickering: this.player?.flashlightFlickering ?? false,
+      hasPhone: this.phoneController.hasPhone,
+      phoneOpen: this.phoneController.phoneOpen,
+      phoneRinging: this.phoneController.phoneRinging,
+      unreadMessages: this.phoneController.getUnreadCount(),
+      phoneMessages: [...this.phoneController.messages],
+      latestPhoneToast: this.phoneController.latestToast,
+      cursedKeysCollected: this.cursedKeysCollected,
+      totalCursedKeys: this.psychCollectibles?.cursedKeys.length ?? 2,
+      bellEventActive: this.horrorDirector.isBellEventActive(),
+      silentHuntActive: this.snakeAI?.isSilentHunting() ?? false,
+      mirrorGlitchIntensity: this.hauntedMirrors?.activeGlitchIntensity ?? 0,
+      deathVariant: capHud?.phase !== 'inactive' ? capHud?.variant : this.lastDeathVariant,
     });
   }
 
@@ -1293,9 +1861,20 @@ export class GameEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.phase === 'playing' && this.phoneController.phoneOpen) {
+      if (e.code === 'Escape' || e.code === 'KeyP' || e.code === 'KeyT') {
+        e.preventDefault();
+        this.closePhoneModal();
+        return;
+      }
+    }
     if (e.code === 'Escape') {
       if (this.phase === 'playing') {
-        this.pauseGame();
+        if (this.activePuzzle) {
+          this.closePuzzleModal();
+        } else {
+          this.pauseGame();
+        }
       } else if (this.phase === 'paused') {
         this.resumeGame();
       }
@@ -1333,6 +1912,19 @@ export class GameEngine {
     this.playerAvatar?.dispose();
     this.captureCinematic?.dispose();
     this.shadowWatcher?.dispose();
+    this.watchingShadow?.dispose();
+    this.hauntedMirrors?.dispose();
+    this.changingWallMessages?.dispose();
+    this.psychCollectibles?.dispose();
+    this.changingCorridors?.dispose();
+    this.ceilingCollapses?.dispose();
+    this.surfaceHazards?.dispose();
+    this.puzzleSystem?.dispose();
+    this.hallwayTraps?.dispose();
+    this.hauntedDoll?.dispose();
+    this.fogMistGeo?.dispose();
+    this.fogMistMat?.dispose();
+    this.fogMistTex?.dispose();
     this.snakeModel?.dispose();
     this.school?.dispose();
     this.materials?.dispose();

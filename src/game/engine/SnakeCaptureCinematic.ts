@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
 import { SnakeAIController } from '../snake/snakeAI';
 import { GiantSnakeModel, SnakeCinematicPose } from '../snake/snakeModel';
-import { AABBCollider, CaptureCinematicPhase, GraphicsQuality, StairRamp } from '../types';
+import { AABBCollider, CaptureCinematicPhase, CaptureDeathVariant, GraphicsQuality, StairRamp } from '../types';
 
 export interface CaptureCinematicStartParams {
   snakeAI: SnakeAIController;
@@ -15,6 +15,7 @@ export interface CaptureCinematicStartParams {
   colliders: AABBCollider[];
   stairs: StairRamp[];
   audio: HorrorAudio;
+  variant?: CaptureDeathVariant;
   onComplete: () => void;
 }
 
@@ -60,6 +61,8 @@ export class SnakeCaptureCinematic {
   private finished = false;
   private time = 0;
   private phase: CaptureCinematicPhase = 'inactive';
+  private variant: CaptureDeathVariant = 'frontal_maul';
+  private lastVariantIdx = -1;
   private darkness = 0;
   private biteFlash = 0;
 
@@ -131,14 +134,20 @@ export class SnakeCaptureCinematic {
     return this.phase;
   }
 
+  public getVariant(): CaptureDeathVariant {
+    return this.variant;
+  }
+
   public getHudState(): {
     phase: CaptureCinematicPhase;
+    variant: CaptureDeathVariant;
     progress: number;
     darkness: number;
     biteFlash: number;
   } {
     return {
       phase: this.phase,
+      variant: this.variant,
       progress: this.active ? THREE.MathUtils.clamp(this.time / TOTAL_DURATION, 0, 1) : 0,
       darkness: this.darkness,
       biteFlash: this.biteFlash,
@@ -197,6 +206,18 @@ export class SnakeCaptureCinematic {
     this.snakeAI.triggerCaptureLock();
     this.audio.prepareCaptureAudio();
     this.audio.playCaptureCue('grab_impact');
+
+    const variants: CaptureDeathVariant[] = ['frontal_maul', 'ambush_behind', 'drag_and_strike'];
+    if (params.variant) {
+      this.variant = params.variant;
+    } else {
+      let nextIdx = Math.floor(Math.random() * variants.length);
+      if (nextIdx === this.lastVariantIdx) {
+        nextIdx = (nextIdx + 1) % variants.length;
+      }
+      this.lastVariantIdx = nextIdx;
+      this.variant = variants[nextIdx];
+    }
 
     this.active = true;
     this.finished = false;
@@ -617,19 +638,55 @@ export class SnakeCaptureCinematic {
 
     if (this.phase === 'phase1_grab') {
       const u = THREE.MathUtils.smoothstep(t / PHASE1_END, 0, 1);
-      _camDesired.lerpVectors(this.camStartPos, _standoffTop, u);
-      _lookTarget.lerpVectors(this.camStartLook, _skullPos, Math.min(1, u * 1.35));
-      camRoll = Math.sin(u * Math.PI) * -0.065;
-      this.camera.fov = THREE.MathUtils.lerp(72, 62, u);
-      shakeAmp = 0.024 * (1 - u * 0.25);
+      if (this.variant === 'ambush_behind') {
+        // Sudden behind-the-back whip pan: snap sharply sideways/upward while serpent rears over shoulder
+        _camDesired.lerpVectors(this.camStartPos, _standoffTop, u);
+        _camDesired.y += Math.sin(u * Math.PI) * 0.24;
+        _lookTarget.lerpVectors(this.camStartLook, _skullPos, THREE.MathUtils.smoothstep(u, 0.08, 0.72));
+        camRoll = Math.sin(u * Math.PI) * 0.145;
+        this.camera.fov = THREE.MathUtils.lerp(72, 66, u);
+        shakeAmp = 0.036;
+      } else if (this.variant === 'drag_and_strike') {
+        // Knocked to the floor: camera drops low while serpent looms along ground level
+        _camDesired.lerpVectors(this.camStartPos, _standoffTop, u);
+        _camDesired.y = THREE.MathUtils.lerp(this.camStartPos.y, this.stageFloorY + 0.62, u);
+        _lookTarget.lerpVectors(this.camStartLook, _mouthPos, Math.min(1, u * 1.25));
+        camRoll = -0.11 * u;
+        this.camera.fov = THREE.MathUtils.lerp(72, 68, u);
+        shakeAmp = 0.032;
+      } else {
+        _camDesired.lerpVectors(this.camStartPos, _standoffTop, u);
+        _lookTarget.lerpVectors(this.camStartLook, _skullPos, Math.min(1, u * 1.35));
+        camRoll = Math.sin(u * Math.PI) * -0.065;
+        this.camera.fov = THREE.MathUtils.lerp(72, 62, u);
+        shakeAmp = 0.024 * (1 - u * 0.25);
+      }
     } else if (this.phase === 'phase2_closeup') {
       const u = THREE.MathUtils.smoothstep((t - PHASE1_END) / (PHASE2_END - PHASE1_END), 0, 1);
-      _camDesired.lerpVectors(_standoffTop, _closeupApex, u);
-      _camDesired.addScaledVector(_headRight, Math.sin(u * Math.PI) * 0.10);
-      _lookTarget.lerpVectors(_skullPos, _mouthPos, 0.35 + u * 0.58);
-      camRoll = Math.sin(u * Math.PI * 1.4) * 0.042;
-      this.camera.fov = THREE.MathUtils.lerp(62, 50, u);
-      shakeAmp = 0.012 + u * 0.015;
+      if (this.variant === 'drag_and_strike') {
+        // Dragged backward along floor toward open maw before final pounce
+        _camDesired.lerpVectors(_standoffTop, _closeupApex, u);
+        _camDesired.y = THREE.MathUtils.lerp(this.stageFloorY + 0.62, _mouthPos.y - 0.18, u);
+        _camDesired.addScaledVector(_headRight, Math.sin(u * Math.PI * 2.2) * 0.18);
+        _lookTarget.lerpVectors(_skullPos, _mouthPos, 0.45 + u * 0.5);
+        camRoll = -0.11 + Math.sin(u * Math.PI * 2.0) * 0.06;
+        this.camera.fov = THREE.MathUtils.lerp(68, 52, u);
+        shakeAmp = 0.022 + u * 0.018;
+      } else if (this.variant === 'ambush_behind') {
+        _camDesired.lerpVectors(_standoffTop, _closeupApex, u);
+        _camDesired.addScaledVector(_headRight, -Math.sin(u * Math.PI) * 0.14);
+        _lookTarget.lerpVectors(_skullPos, _mouthPos, 0.4 + u * 0.55);
+        camRoll = Math.cos(u * Math.PI) * 0.085;
+        this.camera.fov = THREE.MathUtils.lerp(66, 49, u);
+        shakeAmp = 0.016 + u * 0.018;
+      } else {
+        _camDesired.lerpVectors(_standoffTop, _closeupApex, u);
+        _camDesired.addScaledVector(_headRight, Math.sin(u * Math.PI) * 0.10);
+        _lookTarget.lerpVectors(_skullPos, _mouthPos, 0.35 + u * 0.58);
+        camRoll = Math.sin(u * Math.PI * 1.4) * 0.042;
+        this.camera.fov = THREE.MathUtils.lerp(62, 50, u);
+        shakeAmp = 0.012 + u * 0.015;
+      }
     } else if (this.phase === 'phase3_attack') {
       const u = (t - PHASE2_END) / (PHASE3_END - PHASE2_END);
       const rush = THREE.MathUtils.smoothstep(u, 0, 1);
@@ -643,7 +700,7 @@ export class SnakeCaptureCinematic {
         _testCamPos.copy(_gulletPos).addScaledVector(_headFwd, -1.35);
         _lookTarget.lerpVectors(_gulletPos, _testCamPos, deepU);
       }
-      camRoll = Math.sin(u * Math.PI * 2.0) * 0.095;
+      camRoll = Math.sin(u * Math.PI * 2.0) * (this.variant === 'ambush_behind' ? 0.14 : 0.095);
       this.camera.fov = THREE.MathUtils.lerp(50, 78, rush);
       shakeAmp = 0.048;
     } else if (this.phase === 'phase4_swallow') {

@@ -61,6 +61,11 @@ export interface DoorInteractable {
   targetAngle: number;
   isOpen: boolean;
   isExitDoor?: boolean;
+  /** Optional dynamic door system state */
+  lockedUntil?: number;
+  autoCloseAt?: number;
+  neverLock?: boolean;
+  lastPassedAt?: number;
 }
 
 export interface LockerInteractable {
@@ -84,6 +89,18 @@ export interface LockerInteractable {
   center: THREE.Vector3;
 }
 
+export interface HideSpotInteractable {
+  id: string;
+  label: string;
+  kind: 'desk' | 'alcove';
+  floor: 1 | 2 | 3;
+  center: THREE.Vector3;
+  hidePos: THREE.Vector3;
+  exitPos: THREE.Vector3;
+  hideYaw: number;
+  collider?: AABBCollider;
+}
+
 export interface KeycardInteractable {
   id: string;
   label: string;
@@ -95,6 +112,39 @@ export interface KeycardInteractable {
   collected: boolean;
 }
 
+export interface FakeKeycardInteractable {
+  id: string;
+  label: string;
+  floor: 1 | 2 | 3;
+  zone: string;
+  mesh: THREE.Group;
+  position: THREE.Vector3;
+  triggered: boolean;
+}
+
+export type PuzzleSymbolId = 'serpent' | 'eye' | 'moon' | 'skull' | 'crown';
+
+export interface ClueEntry {
+  id: string;
+  floor: 1 | 2 | 3;
+  locationLabel: string;
+  title: string;
+  body: string;
+  targetPuzzleId: string;
+}
+
+export interface ActivePuzzleState {
+  id: string;
+  title: string;
+  subtitle: string;
+  kind: 'keypad' | 'symbol_lock';
+  expectedLength: number;
+  solved: boolean;
+  errorMsg?: string | null;
+}
+
+export type SurfaceHazardKind = 'normal' | 'glass' | 'paper' | 'wood' | 'puddle';
+
 export interface TouchInputState {
   moveX: number;
   moveY: number;
@@ -103,13 +153,32 @@ export interface TouchInputState {
   sprint: boolean;
 }
 
+export type CaptureDeathVariant = 'frontal_maul' | 'ambush_behind' | 'drag_and_strike';
+
+export interface PhoneMessageEntry {
+  id: string;
+  sender: string;
+  body: string;
+  timestampSec: number;
+  kind: 'warning' | 'clue' | 'threat' | 'predictive';
+  read: boolean;
+}
+
 export type HidingPhase = 'none' | 'entering' | 'hidden' | 'exiting';
 export type InteractActionKind =
   | 'none'
   | 'keycard'
+  | 'fake_keycard'
+  | 'cursed_key'
+  | 'battery'
+  | 'phone'
+  | 'clue_note'
+  | 'puzzle_terminal'
   | 'hide'
+  | 'hide_spot'
   | 'exit_locker'
   | 'door'
+  | 'door_locked'
   | 'exit_locked'
   | 'elevator_call'
   | 'elevator_panel';
@@ -183,6 +252,32 @@ export interface HudSnapshot {
   touchMode: boolean;
   quality: GraphicsQuality;
   muted: boolean;
+  /** Optional extended horror/puzzle/hazard fields */
+  clues?: ClueEntry[];
+  activePuzzle?: ActivePuzzleState | null;
+  puzzlesSolved?: number;
+  totalPuzzles?: number;
+  difficultyLevel?: number;
+  trapStunProgress?: number;
+  powerOutageActive?: boolean;
+  fogIntensity?: number;
+  hidingSuspicion?: number;
+  /** Extreme Psychological Horror Update fields */
+  batteryPct?: number;
+  spareBatteries?: number;
+  flashlightFlickering?: boolean;
+  hasPhone?: boolean;
+  phoneOpen?: boolean;
+  phoneRinging?: boolean;
+  unreadMessages?: number;
+  phoneMessages?: PhoneMessageEntry[];
+  latestPhoneToast?: PhoneMessageEntry | null;
+  cursedKeysCollected?: number;
+  totalCursedKeys?: number;
+  bellEventActive?: boolean;
+  silentHuntActive?: boolean;
+  mirrorGlitchIntensity?: number;
+  deathVariant?: CaptureDeathVariant | null;
 }
 
 export const FLOOR_HEIGHT = 5.0; // 4.6m clear ceiling + 0.4m slab

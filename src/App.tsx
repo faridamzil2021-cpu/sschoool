@@ -7,6 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHUD } from './components/GameHUD';
 import { LoadingScreen } from './components/LoadingScreen';
 import { PauseModal } from './components/PauseModal';
+import { PhoneModal } from './components/PhoneModal';
+import { PuzzleModal } from './components/PuzzleModal';
 import { SchoolMapModal } from './components/SchoolMapModal';
 import { TitleScreen } from './components/TitleScreen';
 import { GameEngine, readSavedQuality } from './game/engine/GameEngine';
@@ -74,6 +76,30 @@ const INITIAL_HUD: HudSnapshot = {
   touchMode: detectTouchDevice(),
   quality: getInitialQuality(),
   muted: false,
+  clues: [],
+  activePuzzle: null,
+  puzzlesSolved: 0,
+  totalPuzzles: 2,
+  difficultyLevel: 0.15,
+  trapStunProgress: 0,
+  powerOutageActive: false,
+  fogIntensity: 0,
+  hidingSuspicion: 0,
+  batteryPct: 100,
+  spareBatteries: 1,
+  flashlightFlickering: false,
+  hasPhone: false,
+  phoneOpen: false,
+  phoneRinging: false,
+  unreadMessages: 0,
+  phoneMessages: [],
+  latestPhoneToast: null,
+  cursedKeysCollected: 0,
+  totalCursedKeys: 2,
+  bellEventActive: false,
+  silentHuntActive: false,
+  mirrorGlitchIntensity: 0,
+  deathVariant: null,
 };
 
 export default function App() {
@@ -83,12 +109,29 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [contextLost, setContextLost] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
+  const [clueLogOpen, setClueLogOpen] = useState(false);
 
   const handleToggleMap = useCallback(() => {
     setMapOpen((prev) => {
       const next = !prev;
-      if (next && document.pointerLockElement) {
-        document.exitPointerLock();
+      if (next) {
+        setClueLogOpen(false);
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleClueLog = useCallback(() => {
+    setClueLogOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setMapOpen(false);
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
       }
       return next;
     });
@@ -97,21 +140,23 @@ export default function App() {
   useEffect(() => {
     if (hud.phase !== 'playing') {
       setMapOpen(false);
+      setClueLogOpen(false);
     }
   }, [hud.phase]);
 
   useEffect(() => {
-    if (!mapOpen) return;
+    if (!mapOpen && !clueLogOpen) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
         setMapOpen(false);
+        setClueLogOpen(false);
       }
     };
     window.addEventListener('keydown', onEsc, true);
     return () => window.removeEventListener('keydown', onEsc, true);
-  }, [mapOpen]);
+  }, [mapOpen, clueLogOpen]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -125,7 +170,8 @@ export default function App() {
       INITIAL_HUD.touchMode,
       (snapshot) => setHud(snapshot),
       (lost) => setContextLost(lost),
-      () => handleToggleMap()
+      () => handleToggleMap(),
+      () => handleToggleClueLog()
     );
     engineRef.current = engine;
 
@@ -133,7 +179,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [handleToggleMap]);
+  }, [handleToggleMap, handleToggleClueLog]);
 
   const showcaseParam =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('showcase') : null;
@@ -149,6 +195,7 @@ export default function App() {
 
   const handleStart = useCallback(() => {
     setMapOpen(false);
+    setClueLogOpen(false);
     engineRef.current?.startNewGame();
   }, []);
 
@@ -158,12 +205,24 @@ export default function App() {
 
   const handlePause = useCallback(() => {
     setMapOpen(false);
+    setClueLogOpen(false);
     engineRef.current?.pauseGame();
   }, []);
 
   const handleReturnTitle = useCallback(() => {
     setMapOpen(false);
+    setClueLogOpen(false);
     engineRef.current?.returnToTitle();
+  }, []);
+
+  const handleSubmitPuzzle = useCallback((puzzleId: string, answer: string) => {
+    if (!engineRef.current) return { ok: false, msg: 'System unavailable' };
+    return engineRef.current.submitPuzzleAnswer(puzzleId, answer);
+  }, []);
+
+  const handleClosePuzzle = useCallback(() => {
+    setClueLogOpen(false);
+    engineRef.current?.closePuzzleModal();
   }, []);
 
   const handleChangeQuality = useCallback((q: GraphicsQuality) => {
@@ -208,6 +267,20 @@ export default function App() {
 
   const handleToggleElevatorDoors = useCallback(() => {
     engineRef.current?.toggleElevatorDoors();
+  }, []);
+
+  const handleOpenPhone = useCallback(() => {
+    setMapOpen(false);
+    setClueLogOpen(false);
+    engineRef.current?.togglePhone();
+  }, []);
+
+  const handleClosePhone = useCallback(() => {
+    engineRef.current?.closePhoneModal();
+  }, []);
+
+  const handleReloadBattery = useCallback(() => {
+    engineRef.current?.reloadBattery();
   }, []);
 
   return (
@@ -255,6 +328,9 @@ export default function App() {
           hud={hud}
           onPause={handlePause}
           onOpenMap={handleToggleMap}
+          onOpenClues={handleToggleClueLog}
+          onOpenPhone={handleOpenPhone}
+          onReloadBattery={handleReloadBattery}
           onToggleMute={handleToggleMute}
           onInteract={handleInteract}
           onJump={handleJump}
@@ -269,6 +345,26 @@ export default function App() {
 
       {hud.phase === 'playing' && mapOpen && (
         <SchoolMapModal hud={hud} onClose={() => setMapOpen(false)} />
+      )}
+
+      {hud.phase === 'playing' && hud.phoneOpen && (
+        <PhoneModal
+          messages={hud.phoneMessages ?? []}
+          ringing={hud.phoneRinging ?? false}
+          onClose={handleClosePhone}
+        />
+      )}
+
+      {hud.phase === 'playing' && (hud.activePuzzle || clueLogOpen) && (
+        <PuzzleModal
+          activePuzzle={hud.activePuzzle ?? null}
+          clueLogOpen={clueLogOpen}
+          clues={hud.clues ?? []}
+          puzzlesSolved={hud.puzzlesSolved ?? 0}
+          totalPuzzles={hud.totalPuzzles ?? 2}
+          onSubmitAnswer={handleSubmitPuzzle}
+          onClose={handleClosePuzzle}
+        />
       )}
 
       {(hud.phase === 'paused' || hud.phase === 'swallowed' || hud.phase === 'escaped') && (

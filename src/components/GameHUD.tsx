@@ -1,11 +1,25 @@
 import React, { useRef } from 'react';
-import { Flashlight, Map as MapIcon, Pause, Volume2, VolumeX } from 'lucide-react';
+import {
+  BatteryCharging,
+  BellRing,
+  BookOpen,
+  Flame,
+  Flashlight,
+  Map as MapIcon,
+  Pause,
+  Smartphone,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { HudSnapshot } from '../game/types';
 
 interface GameHUDProps {
   hud: HudSnapshot;
   onPause: () => void;
   onOpenMap: () => void;
+  onOpenClues: () => void;
+  onOpenPhone: () => void;
+  onReloadBattery: () => void;
   onToggleMute: () => void;
   onInteract: () => void;
   onJump: () => void;
@@ -27,6 +41,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
   onPause,
   onOpenMap,
+  onOpenClues,
+  onOpenPhone,
+  onReloadBattery,
   onToggleMute,
   onInteract,
   onJump,
@@ -129,6 +146,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
+      {/* Trap Stagger / Shock Edge Vignette */}
+      {!isCinematicGrab && (hud.trapStunProgress ?? 0) > 0.05 && (
+        <div
+          className="pointer-events-none absolute inset-0 transition-opacity duration-150"
+          style={{
+            opacity: Math.min(0.65, (hud.trapStunProgress ?? 0) * 0.65),
+            background:
+              'radial-gradient(circle at center, transparent 42%, rgba(217, 119, 6, 0.72) 100%)',
+          }}
+        />
+      )}
+
+      {/* Haunted Mirror Anomaly Scanline / Edge Distortion Vignette */}
+      {!isCinematicGrab && (hud.mirrorGlitchIntensity ?? 0) > 0.08 && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            opacity: Math.min(0.55, (hud.mirrorGlitchIntensity ?? 0) * 0.55),
+            background:
+              'repeating-linear-gradient(0deg, rgba(148,163,184,0.08) 0px, rgba(148,163,184,0.08) 2px, transparent 2px, transparent 6px)',
+          }}
+        />
+      )}
+
       {/* 5-Phase Standalone Cinematic Horror Capture: Letterbox Bars, Vignette, Bite Flash & Gullet Darkness */}
       {isCinematicGrab && (() => {
         const sp = hud.swallowProgress;
@@ -207,9 +248,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               Serpent pursuing — run or hide in a locker
             </div>
           )}
+          {hud.isHiding && (hud.hidingSuspicion ?? 0) >= 0.34 && (
+            <div className="mt-1 text-[11px] font-medium text-amber-300">
+              Spot familiar — the serpent may search here
+            </div>
+          )}
         </div>
 
-        {/* Keycards & Map/Audio/Pause Actions */}
+        {/* Keycards & Clues/Map/Audio/Pause Actions */}
         <div className="pointer-events-auto flex items-center gap-2">
           <div className="flex h-10 items-center gap-2.5 rounded-md border border-white/10 bg-[#090c10]/85 px-3 text-xs font-medium text-zinc-100">
             <svg viewBox="0 0 20 14" className="h-3.5 w-5 text-sky-400" fill="none" aria-hidden="true">
@@ -234,6 +280,52 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               })}
             </span>
           </div>
+
+          {(hud.cursedKeysCollected ?? 0) > 0 && (
+            <div
+              title="Cursed Relics Collected"
+              className="hidden h-10 items-center gap-1.5 rounded-md border border-red-500/30 bg-[#15080b]/88 px-2.5 text-xs font-medium text-red-200 sm:flex"
+            >
+              <Flame className="h-3.5 w-3.5 text-red-400" />
+              <span className="font-mono-num">
+                {hud.cursedKeysCollected}/{hud.totalCursedKeys ?? 2}
+              </span>
+            </div>
+          )}
+
+          {hud.hasPhone && (
+            <button
+              type="button"
+              onClick={onOpenPhone}
+              aria-label="Open Mobile Phone Messages"
+              title="Mobile Messages (P)"
+              className={`relative flex h-10 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors ${
+                hud.phoneRinging
+                  ? 'border-red-500/70 bg-[#1b0a0d] text-red-200'
+                  : 'border-white/10 bg-[#090c10]/85 text-zinc-200 hover:border-white/25 hover:text-white'
+              }`}
+            >
+              <Smartphone className="h-4 w-4 text-sky-400" />
+              {(hud.unreadMessages ?? 0) > 0 && (
+                <span className="font-mono-num rounded bg-sky-500 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950">
+                  {hud.unreadMessages}
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenClues}
+            aria-label="Open Investigation Clues"
+            title="Clues & Notes (J)"
+            className="flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-[#090c10]/85 px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+          >
+            <BookOpen className="h-4 w-4 text-amber-400" />
+            <span className="hidden font-mono-num sm:inline">
+              {hud.clues?.length ?? 0}/8
+            </span>
+          </button>
 
           <button
             type="button"
@@ -309,6 +401,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* School Bell Emergency Alert */}
+      {!isCinematicGrab && hud.bellEventActive && (
+        <div className="mx-auto mt-1 flex max-w-xs justify-center px-4">
+          <div className="flex items-center gap-2 rounded-md border border-red-500/45 bg-[#19080b]/92 px-3 py-1.5 text-[11px] font-semibold text-red-200">
+            <BellRing className="h-3.5 w-3.5 text-red-400" />
+            <span>SCHOOL BELL RINGING — STAY ALERT</span>
+          </div>
+        </div>
+      )}
+
+      {/* Mysterious Phone SMS Toast */}
+      {!isCinematicGrab && hud.latestPhoneToast && !hud.phoneOpen && (
+        <div className="mx-auto mt-1.5 flex max-w-sm justify-center px-4">
+          <div className="flex w-full items-start gap-2.5 rounded-lg border border-sky-400/35 bg-[#09111a]/94 px-3.5 py-2.5 text-left shadow-xl">
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-bold tracking-wider text-sky-300 uppercase">
+                  {hud.latestPhoneToast.sender}
+                </span>
+                <span className="text-zinc-400">Press P</span>
+              </div>
+              <p className="mt-0.5 truncate text-xs text-zinc-100">
+                {hud.latestPhoneToast.body}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Status Notification Banner */}
       {!isCinematicGrab && hud.statusBanner && (
         <div
@@ -351,10 +473,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* Bottom Perimeter Status: Posture & Flashlight (unlimited sprint) */}
+      {/* Bottom Perimeter Status: Posture, Flashlight & Battery Meter */}
       {!isCinematicGrab && (
       <div className="pointer-events-none absolute bottom-4 left-4 flex flex-col gap-1.5">
-        <div className="rounded-md border border-white/10 bg-[#090c10]/82 px-3 py-2 text-xs text-zinc-300">
+        <div className="rounded-md border border-white/10 bg-[#090c10]/86 px-3 py-2 text-xs text-zinc-300">
           <div className="flex items-center gap-2 text-[11px] text-zinc-300">
             <span>
               {hud.isHiding
@@ -367,7 +489,46 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </span>
             <span aria-hidden="true" className="text-zinc-500">·</span>
             <span>Light {hud.flashlightOn ? 'On' : 'Off'}</span>
+            <span aria-hidden="true" className="text-zinc-500">·</span>
+            <span
+              className={`font-mono-num font-semibold ${
+                (hud.batteryPct ?? 100) <= 20
+                  ? 'text-red-400'
+                  : (hud.batteryPct ?? 100) <= 45
+                  ? 'text-amber-300'
+                  : 'text-emerald-300'
+              }`}
+            >
+              {Math.ceil(hud.batteryPct ?? 100)}%
+            </span>
           </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full transition-[width] duration-150 ${
+                  (hud.batteryPct ?? 100) <= 20
+                    ? 'bg-red-500'
+                    : (hud.batteryPct ?? 100) <= 45
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, hud.batteryPct ?? 100))}%` }}
+              />
+            </div>
+            <span className="font-mono-num text-[10px] text-zinc-400">
+              +{hud.spareBatteries ?? 0} cells
+            </span>
+          </div>
+          {(hud.batteryPct ?? 100) <= 25 && (hud.spareBatteries ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={onReloadBattery}
+              className="pointer-events-auto mt-1.5 flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              <BatteryCharging className="h-3 w-3" />
+              <span>Reload Battery (R)</span>
+            </button>
+          )}
         </div>
       </div>
       )}
@@ -442,7 +603,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {!hud.touchMode && !hud.pointerLocked && !hud.isHiding && hud.swallowProgress === 0 && (
         <div className="pointer-events-none absolute inset-x-0 bottom-4 hidden justify-center sm:flex">
           <div className="rounded-md border border-white/10 bg-[#090c10]/78 px-3 py-1.5 text-[11px] text-zinc-400">
-            Click viewport to lock mouse aim · M Map · F Light · Esc Pause
+            Click viewport to lock mouse aim · M Map · J Clues · R Battery · {hud.hasPhone ? 'P Phone · ' : ''}F Light · Esc Pause
           </div>
         </div>
       )}
@@ -469,12 +630,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onClick={onInteract}
               className="flex h-12 min-w-[68px] items-center justify-center rounded-md border border-amber-500/40 bg-amber-600/85 px-3 text-xs font-semibold text-zinc-950 active:scale-95"
             >
-              {hud.interactKind === 'hide'
+              {hud.interactKind === 'hide' || hud.interactKind === 'hide_spot'
                 ? 'Hide'
                 : hud.interactKind === 'exit_locker'
                 ? 'Exit'
-                : hud.interactKind === 'keycard'
+                : hud.interactKind === 'keycard' || hud.interactKind === 'fake_keycard' || hud.interactKind === 'cursed_key'
                 ? 'Grab'
+                : hud.interactKind === 'battery'
+                ? 'Cell'
+                : hud.interactKind === 'phone'
+                ? 'Phone'
+                : hud.interactKind === 'clue_note'
+                ? 'Read'
+                : hud.interactKind === 'puzzle_terminal'
+                ? 'Terminal'
                 : hud.interactKind === 'elevator_call'
                 ? 'Call Lift'
                 : hud.interactKind === 'elevator_panel'

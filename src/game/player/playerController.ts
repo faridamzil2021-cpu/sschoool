@@ -1,12 +1,22 @@
 import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
 import { ELEVATOR_SHAFT, ElevatorSystem } from '../school/elevatorSystem';
+import {
+  BatteryPickup,
+  CursedKeyInteractable,
+  PsychCollectiblesSystem,
+} from '../school/psychologicalProps';
+import { ClueNoteInteractable, PuzzleSystem, PuzzleTerminalInteractable } from '../school/puzzleSystem';
+import { SurfaceHazardSystem } from '../school/surfaceHazards';
 import { RoomZone } from '../school/schoolLayout';
 import { SnakeAIController } from '../snake/snakeAI';
 import {
   AABBCollider,
+  ClueEntry,
   DoorInteractable,
+  FakeKeycardInteractable,
   FLOOR_HEIGHT,
+  HideSpotInteractable,
   HidingPhase,
   InteractActionKind,
   KeycardInteractable,
@@ -61,6 +71,10 @@ export class PlayerController {
   public currentSpeed = 0;
   public keycardsCollected = 0;
   public pointerLocked = false;
+  public batteryPct = 100;
+  public spareBatteries = 1;
+  public flashlightFlickering = false;
+  public flashlightSputterFactor = 1.0;
 
   public readonly flashlight: THREE.SpotLight;
   public readonly flashlightTarget = new THREE.Object3D();
@@ -84,7 +98,27 @@ export class PlayerController {
   private currentEyeHeight = PLAYER_STAND_EYE;
   private headBobPhase = 0;
   private footstepAccum = 0;
+  public activeHidingSpotId: string | null = null;
+  public lastLoudNoiseAt = -100;
+
   private activeLocker: LockerInteractable | null = null;
+  private activeHideSpot: HideSpotInteractable | null = null;
+  private hideSpots: HideSpotInteractable[] = [];
+  private surfaceHazards: SurfaceHazardSystem | null = null;
+  private puzzleSystem: PuzzleSystem | null = null;
+  private onOpenPuzzle: ((term: PuzzleTerminalInteractable) => void) | null = null;
+  private onClueCollected: ((clue: ClueEntry) => void) | null = null;
+  private onFakeKeyTriggered: ((fk: FakeKeycardInteractable) => void) | null = null;
+  private onClueLogTrigger: (() => void) | null = null;
+  private psychCollectibles: PsychCollectiblesSystem | null = null;
+  private onBatteryPickup: ((bat: BatteryPickup) => void) | null = null;
+  private onPhonePickup: (() => void) | null = null;
+  private onCursedKeyPickup: ((ck: CursedKeyInteractable) => void) | null = null;
+  private onPhoneTrigger: (() => void) | null = null;
+  private hasPhoneCheck: (() => boolean) | null = null;
+  private trapMoveScale = 1.0;
+  private simElapsed = 0;
+
   private hidingTimer = 0;
   private hideCloseSfxPlayed = false;
   private hideAnimStartPos = new THREE.Vector3();
@@ -195,11 +229,28 @@ export class PlayerController {
     this.touchInput.lookDeltaY = 0;
     this.touchInput.sprint = false;
     this.activeLocker = null;
+    this.activeHideSpot = null;
+    this.activeHidingSpotId = null;
+    this.trapMoveScale = 1.0;
+    this.lastLoudNoiseAt = -100;
+    this.simElapsed = 0;
     this.keycardsCollected = 0;
+    this.batteryPct = 100;
+    this.spareBatteries = 1;
+    this.flashlightFlickering = false;
+    this.flashlightSputterFactor = 1.0;
     this.currentEyeHeight = PLAYER_STAND_EYE;
     this.grounded = true;
     this.statusBanner = 'Find 3 Security Keycards across the 3 floors to unlock the Main Exit.';
     this.statusBannerTimer = 6.5;
+
+    for (const d of this.doors) {
+      d.lockedUntil = undefined;
+      d.autoCloseAt = undefined;
+      d.lastPassedAt = undefined;
+      d.neverLock =
+        Boolean(d.isExitDoor) || d.id.startsWith('door_omw_') || d.id.startsWith('door_ome_');
+    }
 
     for (const locker of this.lockers) {
       locker.doorAngle = 0;
@@ -217,6 +268,92 @@ export class PlayerController {
       kc.light.intensity = 3.6;
     }
     this.syncCamera(0);
+  }
+
+  public setSurfaceHazards(sh: SurfaceHazardSystem | null): void {
+    this.surfaceHazards = sh;
+  }
+
+  public setPuzzleSystem(
+    ps: PuzzleSystem | null,
+    onOpenPuzzle?: (term: PuzzleTerminalInteractable) => void,
+    onClueCollected?: (clue: ClueEntry) => void,
+    onFakeKeyTriggered?: (fk: FakeKeycardInteractable) => void
+  ): void {
+    this.puzzleSystem = ps;
+    this.onOpenPuzzle = onOpenPuzzle ?? null;
+    this.onClueCollected = onClueCollected ?? null;
+    this.onFakeKeyTriggered = onFakeKeyTriggered ?? null;
+  }
+
+  public setHideSpots(spots: HideSpotInteractable[]): void {
+    this.hideSpots = spots;
+  }
+
+  public setOnClueLogTrigger(cb: () => void): void {
+    this.onClueLogTrigger = cb;
+  }
+
+  public setPsychCollectibles(
+    sys: PsychCollectiblesSystem | null,
+    cbs: {
+      onBatteryPickup?: (bat: BatteryPickup) => void;
+      onPhonePickup?: () => void;
+      onCursedKeyPickup?: (ck: CursedKeyInteractable) => void;
+      onPhoneTrigger?: () => void;
+      hasPhoneCheck?: () => boolean;
+    } = {}
+  ): void {
+    this.psychCollectibles = sys;
+    this.onBatteryPickup = cbs.onBatteryPickup ?? null;
+    this.onPhonePickup = cbs.onPhonePickup ?? null;
+    this.onCursedKeyPickup = cbs.onCursedKeyPickup ?? null;
+    this.onPhoneTrigger = cbs.onPhoneTrigger ?? null;
+    this.hasPhoneCheck = cbs.hasPhoneCheck ?? null;
+  }
+
+  public reloadBattery(): boolean {
+    if (this.spareBatteries <= 0 || this.batteryPct >= 98) {
+      if (this.spareBatteries <= 0 && this.batteryPct < 98) {
+        this.setStatusBanner('No spare battery cells remaining!', 2.6);
+      }
+      return false;
+    }
+    this.spareBatteries--;
+    this.batteryPct = 100;
+    this.flashlightFlickering = false;
+    this.flashlightSputterFactor = 1.0;
+    this.flashlightOn = true;
+    this.audio.playBatterySwap();
+    this.setStatusBanner(`Replaced flashlight battery (${this.spareBatteries} spare left).`, 2.8);
+    return true;
+  }
+
+  public setTrapMovementScale(scale: number): void {
+    this.trapMoveScale = THREE.MathUtils.clamp(scale, 0.25, 1.0);
+  }
+
+  public setStatusBanner(msg: string, duration = 4.2): void {
+    this.statusBanner = msg;
+    this.statusBannerTimer = duration;
+  }
+
+  public forceExitHiding(reasonBanner = 'IT FOUND YOUR HIDING SPOT! RUN!'): void {
+    if (this.activeLocker) {
+      this.activeLocker.targetDoorAngle = 1.42;
+      this.position.copy(this.activeLocker.exitPos);
+      this.audio.playLockerDoor(true);
+    } else if (this.activeHideSpot) {
+      this.position.copy(this.activeHideSpot.exitPos);
+    }
+    this.activeLocker = null;
+    this.activeHideSpot = null;
+    this.activeHidingSpotId = null;
+    this.isHiding = false;
+    this.hidingPhase = 'none';
+    this.hidingTimer = 0;
+    this.statusBanner = reasonBanner;
+    this.statusBannerTimer = 3.8;
   }
 
   public getCollectedKeycardFloors(): Array<1 | 2 | 3> {
@@ -244,6 +381,15 @@ export class PlayerController {
   }
 
   public toggleFlashlight(): void {
+    if (!this.flashlightOn && this.batteryPct <= 0.1) {
+      if (this.spareBatteries > 0) {
+        this.reloadBattery();
+        return;
+      }
+      this.audio.playFlashlightClick();
+      this.setStatusBanner('Flashlight battery dead — find battery cells!', 3.0);
+      return;
+    }
     this.flashlightOn = !this.flashlightOn;
     this.flashlight.visible = true;
     this.flashlight.intensity = this.flashlightOn ? 27 : 0;
@@ -256,12 +402,25 @@ export class PlayerController {
       return { escaped: false };
     }
 
+    // If inside under-desk / alcove hiding spot, stand & step out immediately
+    if (this.hidingPhase === 'hidden' && this.activeHideSpot) {
+      this.position.copy(this.activeHideSpot.exitPos);
+      this.activeHideSpot = null;
+      this.activeHidingSpotId = null;
+      this.hidingPhase = 'none';
+      this.isHiding = false;
+      this.isCrouching = true;
+      this.emitNoise(this.position, 4.5);
+      return { escaped: false };
+    }
+
     // If inside locker, begin smooth door-open + step-out exit animation
     if (this.hidingPhase === 'hidden' && this.activeLocker) {
       this.hidingPhase = 'exiting';
       this.hidingTimer = 0;
       this.hideCloseSfxPlayed = false;
       this.isHiding = false; // Opening doors exposes player if the snake is right outside
+      this.activeHidingSpotId = null;
       this.hideAnimStartPos.copy(this.position);
       this.hideAnimStartYaw = this.yaw;
       this.hideAnimStartPitch = this.pitch;
@@ -273,10 +432,17 @@ export class PlayerController {
 
     const eye = this.getEyePosition();
 
-    // 1. Check nearby uncollected Keycard
+    // 1. Check nearby uncollected Real Keycard (respect puzzle lock gates on Keycards II & III)
     for (const kc of this.keycards) {
       if (kc.collected) continue;
       if (Math.abs(eye.y - kc.position.y) < 1.8 && eye.distanceTo(kc.position) < 2.6) {
+        const lockedBy = this.puzzleSystem?.isKeycardLockedByPuzzle(kc.id) ?? null;
+        if (lockedBy) {
+          this.audio.playDoorLockClank(kc.position);
+          this.statusBanner = `Security Seal Active — Solve ${lockedBy.title} nearby first!`;
+          this.statusBannerTimer = 4.4;
+          return { escaped: false };
+        }
         kc.collected = true;
         kc.mesh.visible = false;
         kc.light.intensity = 0;
@@ -294,7 +460,102 @@ export class PlayerController {
       }
     }
 
-    // 1b. Check nearby Elevator Call Panel or Interior Floor Panel
+    // 1a. Check Fake Decoy Keycards
+    if (this.puzzleSystem) {
+      for (const fk of this.puzzleSystem.fakeKeycards) {
+        if (fk.triggered) continue;
+        if (Math.abs(eye.y - fk.position.y) < 1.8 && eye.distanceTo(fk.position) < 2.6) {
+          fk.triggered = true;
+          fk.mesh.visible = false;
+          this.emitNoise(fk.position, 52);
+          this.lastLoudNoiseAt = this.simElapsed;
+          this.statusBanner = 'DECOY KEYCARD! ALARM TRIPPED — IT HEARD YOU!';
+          this.statusBannerTimer = 5.0;
+          this.onFakeKeyTriggered?.(fk);
+          return { escaped: false };
+        }
+      }
+
+      // 1b. Check Clue Notes
+      let bestNote: ClueNoteInteractable | null = null;
+      let bestNoteDist = 2.65;
+      for (const note of this.puzzleSystem.clueNotes) {
+        if (Math.abs(eye.y - note.position.y) >= 1.8) continue;
+        const d = eye.distanceTo(note.position);
+        if (d < bestNoteDist) {
+          bestNoteDist = d;
+          bestNote = note;
+        }
+      }
+      if (bestNote) {
+        const entry = this.puzzleSystem.collectClue(bestNote);
+        this.audio.playPuzzleClick();
+        this.statusBanner = `${entry.title}: ${entry.body}`;
+        this.statusBannerTimer = 7.2;
+        this.onClueCollected?.(entry);
+        return { escaped: false };
+      }
+
+      // 1c. Check Override Puzzle Terminals
+      for (const term of this.puzzleSystem.terminals) {
+        if (Math.abs(eye.y - (term.position.y + 1.0)) < 2.0 && eye.distanceTo(term.position) < 2.75) {
+          if (term.solved) {
+            this.statusBanner = `${term.title} — Override already disengaged.`;
+            this.statusBannerTimer = 3.0;
+          } else {
+            this.audio.playPuzzleClick();
+            this.onOpenPuzzle?.(term);
+          }
+          return { escaped: false };
+        }
+      }
+    }
+
+    // 1c2. Check Battery Pickups, Reception Phone, and Cursed Relic Keys
+    if (this.psychCollectibles) {
+      for (const ck of this.psychCollectibles.cursedKeys) {
+        if (ck.collected) continue;
+        if (Math.abs(eye.y - ck.position.y) < 1.9 && eye.distanceTo(ck.position) < 2.65) {
+          ck.collected = true;
+          ck.mesh.visible = false;
+          ck.light.intensity = 0;
+          this.audio.playCursedKeyChant(ck.position);
+          this.statusBanner = `${ck.label} taken — A DARK PRESENCE STIRS!`;
+          this.statusBannerTimer = 4.6;
+          this.onCursedKeyPickup?.(ck);
+          return { escaped: false };
+        }
+      }
+
+      const ph = this.psychCollectibles.phonePickup;
+      if (!ph.collected && Math.abs(eye.y - ph.position.y) < 1.9 && eye.distanceTo(ph.position) < 2.6) {
+        ph.collected = true;
+        ph.mesh.visible = false;
+        this.statusBanner = 'Picked up Old Mobile Phone — Press P to check messages.';
+        this.statusBannerTimer = 4.8;
+        this.onPhonePickup?.();
+        return { escaped: false };
+      }
+
+      for (const bat of this.psychCollectibles.batteries) {
+        if (bat.collected) continue;
+        if (Math.abs(eye.y - bat.position.y) < 1.9 && eye.distanceTo(bat.position) < 2.55) {
+          bat.collected = true;
+          bat.mesh.visible = false;
+          this.spareBatteries++;
+          this.audio.playBatterySwap();
+          if (this.batteryPct < 25) {
+            this.reloadBattery();
+          } else {
+            this.setStatusBanner(`Collected Battery Cell (${this.spareBatteries} spare). Press R to reload.`, 3.2);
+          }
+          this.onBatteryPickup?.(bat);
+          return { escaped: false };
+        }
+      }
+    }
+
+    // 1d. Check nearby Elevator Call Panel or Interior Floor Panel
     if (this.elevator.triggerInteractAt(eye, this.position)) {
       return { escaped: false };
     }
@@ -312,6 +573,9 @@ export class PlayerController {
     }
     if (bestLocker) {
       this.activeLocker = bestLocker;
+      this.activeHideSpot = null;
+      this.activeHidingSpotId = bestLocker.id;
+      this.snakeAI.recordHidingSpotUse(bestLocker.id);
       this.hidingPhase = 'entering';
       this.hidingTimer = 0;
       this.hideCloseSfxPlayed = false;
@@ -324,6 +588,34 @@ export class PlayerController {
       this.hideAnimStartPitch = this.pitch;
       bestLocker.targetDoorAngle = 1.42;
       this.audio.playLockerDoor(true);
+      return { escaped: false };
+    }
+
+    // 2b. Check Under-Desk / Alcove Hiding Spots
+    let bestSpot: HideSpotInteractable | null = null;
+    let bestSpotDist = 2.55;
+    for (const spot of this.hideSpots) {
+      if (Math.abs(eye.y - (spot.center.y + 1.0)) >= 2.0) continue;
+      const d = eye.distanceTo(spot.center);
+      if (d < bestSpotDist) {
+        bestSpotDist = d;
+        bestSpot = spot;
+      }
+    }
+    if (bestSpot) {
+      this.activeHideSpot = bestSpot;
+      this.activeLocker = null;
+      this.activeHidingSpotId = bestSpot.id;
+      this.snakeAI.recordHidingSpotUse(bestSpot.id);
+      this.hidingPhase = 'hidden';
+      this.isHiding = true;
+      this.isCrouching = true;
+      this.isSprinting = false;
+      this.velocity.set(0, 0, 0);
+      this.position.copy(bestSpot.hidePos);
+      this.yaw = bestSpot.hideYaw;
+      this.pitch = 0.04;
+      this.audio.playPuzzleClick();
       return { escaped: false };
     }
 
@@ -355,11 +647,19 @@ export class PlayerController {
         }
       }
 
+      if ((bestDoor.lockedUntil ?? 0) > this.simElapsed) {
+        this.audio.playDoorLockClank(bestDoor.center);
+        this.statusBanner = 'Door Jammed & Temporarily Locked — Find Another Route!';
+        this.statusBannerTimer = 3.0;
+        return { escaped: false };
+      }
+
       bestDoor.isOpen = !bestDoor.isOpen;
       bestDoor.targetAngle = bestDoor.isOpen ? bestDoor.openAngle : bestDoor.closedAngle;
       bestDoor.collider.active = !bestDoor.isOpen;
       this.audio.playDoor(bestDoor.isOpen);
       this.emitNoise(bestDoor.center, 17);
+      this.lastLoudNoiseAt = this.simElapsed;
     }
 
     return { escaped: false };
@@ -382,14 +682,46 @@ export class PlayerController {
     }
   }
 
-  public update(dt: number): PlayerUpdateResult {
+  public update(dt: number, elapsed?: number): PlayerUpdateResult {
     const safeDt = Math.min(dt, 0.05);
+    this.simElapsed = elapsed !== undefined ? elapsed : this.simElapsed + safeDt;
 
     if (this.statusBannerTimer > 0) {
       this.statusBannerTimer -= safeDt;
       if (this.statusBannerTimer <= 0) {
         this.statusBanner = null;
       }
+    }
+
+    // Feature 6: Flashlight Battery Drain & Realistic Low-Battery Flicker
+    if (this.flashlightOn && !this.isHiding) {
+      this.batteryPct = Math.max(0, this.batteryPct - safeDt * 0.88);
+      if (this.batteryPct <= 0) {
+        this.batteryPct = 0;
+        this.flashlightOn = false;
+        this.flashlightFlickering = false;
+        this.flashlightSputterFactor = 0;
+        this.flashlight.intensity = 0;
+        this.audio.playFlashlightClick();
+        this.setStatusBanner(
+          this.spareBatteries > 0
+            ? 'Battery depleted! Press R to insert spare battery.'
+            : 'Battery depleted! Search rooms for battery cells.',
+          4.2
+        );
+      } else if (this.batteryPct < 20) {
+        this.flashlightFlickering = true;
+        const lowRatio = this.batteryPct / 20;
+        const wave = Math.sin(this.simElapsed * 33) * Math.cos(this.simElapsed * 19.7);
+        const cutout = wave > 0.35 + lowRatio * 0.45 ? 0.14 : 1.0;
+        this.flashlightSputterFactor = (0.45 + 0.55 * lowRatio) * cutout;
+      } else {
+        this.flashlightFlickering = false;
+        this.flashlightSputterFactor = 1.0;
+      }
+    } else {
+      this.flashlightFlickering = false;
+      this.flashlightSputterFactor = this.batteryPct > 0 ? 1.0 : 0;
     }
 
     // Animate doors & double-door lockers smoothly (skip settled matrices)
@@ -536,6 +868,32 @@ export class PlayerController {
       };
     }
 
+    if (this.hidingPhase === 'hidden' && this.activeHideSpot) {
+      this.currentSpeed = 0;
+      this.isSprinting = false;
+      this.isCrouching = true;
+      let diff = ((this.yaw - this.activeHideSpot.hideYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      const clampedDiff = THREE.MathUtils.clamp(diff, -1.05, 1.05);
+      this.yaw = this.activeHideSpot.hideYaw + clampedDiff;
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -0.42, 0.42);
+      this.currentEyeHeight = THREE.MathUtils.damp(this.currentEyeHeight, PLAYER_CROUCH_EYE - 0.14, 10, safeDt);
+      if (Math.abs(this.camera.fov - 72) > 0.05) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 72, 8, safeDt);
+        this.camera.updateProjectionMatrix();
+      }
+      this.syncCamera(0);
+      const info = this.getZoneInfo();
+      return {
+        floor: info.floor,
+        zoneName: info.name,
+        promptText: 'Press E · Leave Hiding Spot',
+        interactKind: 'exit_locker',
+        statusBanner: this.statusBanner,
+        escaped: false,
+      };
+    }
+
     // Movement input vector
     let inputX = 0;
     let inputZ = 0;
@@ -558,7 +916,8 @@ export class PlayerController {
     const wantsSprint = sprintKey && !this.isCrouching && inputMag > 0.25;
 
     this.isSprinting = wantsSprint;
-    const targetSpeed = this.isCrouching ? 2.25 : wantsSprint ? 7.45 : 4.45;
+    const baseSpeed = this.isCrouching ? 2.25 : wantsSprint ? 7.45 : 4.45;
+    const targetSpeed = baseSpeed * this.trapMoveScale;
     const targetFov = wantsSprint ? 77.5 : this.isCrouching ? 69 : 72;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, safeDt);
@@ -654,8 +1013,18 @@ export class PlayerController {
       if (this.footstepAccum >= stepDist) {
         this.footstepAccum = 0;
         this.audio.playFootstep(wantsSprint, this.isCrouching);
-        const noiseRad = wantsSprint ? 25 : this.isCrouching ? 2.5 : 9.5;
+        let noiseRad = wantsSprint ? 25 : this.isCrouching ? 2.5 : 9.5;
+        const surf = this.surfaceHazards?.getSurfaceAt(this.position, wantsSprint, this.isCrouching);
+        if (surf && surf.kind !== 'normal') {
+          this.audio.playSurfaceStep(surf.kind, this.position, wantsSprint, this.isCrouching);
+          if (surf.noiseRadius > noiseRad) {
+            noiseRad = surf.noiseRadius;
+          }
+        }
         this.emitNoise(this.position, noiseRad);
+        if (noiseRad >= 15) {
+          this.lastLoudNoiseAt = this.simElapsed;
+        }
       }
     }
 
@@ -843,9 +1212,64 @@ export class PlayerController {
 
     for (const kc of this.keycards) {
       if (!kc.collected && Math.abs(eye.y - kc.position.y) < 1.8 && eye.distanceTo(kc.position) < 2.6) {
+        const lockedBy = this.puzzleSystem?.isKeycardLockedByPuzzle(kc.id) ?? null;
+        if (lockedBy) {
+          _promptScratch.text = `Security Seal Active — Solve ${lockedBy.title} First`;
+          _promptScratch.kind = 'door_locked';
+          return _promptScratch;
+        }
         _promptScratch.text = `Press E · Pick up ${kc.label}`;
         _promptScratch.kind = 'keycard';
         return _promptScratch;
+      }
+    }
+    if (this.puzzleSystem) {
+      for (const fk of this.puzzleSystem.fakeKeycards) {
+        if (!fk.triggered && Math.abs(eye.y - fk.position.y) < 1.8 && eye.distanceTo(fk.position) < 2.6) {
+          _promptScratch.text = `Press E · Pick up ${fk.label}`;
+          _promptScratch.kind = 'fake_keycard';
+          return _promptScratch;
+        }
+      }
+      for (const note of this.puzzleSystem.clueNotes) {
+        if (Math.abs(eye.y - note.position.y) < 1.8 && eye.distanceTo(note.position) < 2.65) {
+          _promptScratch.text = note.collected
+            ? `Press E · Re-read ${note.title}`
+            : `Press E · Read ${note.title}`;
+          _promptScratch.kind = 'clue_note';
+          return _promptScratch;
+        }
+      }
+      for (const term of this.puzzleSystem.terminals) {
+        if (Math.abs(eye.y - (term.position.y + 1.0)) < 2.0 && eye.distanceTo(term.position) < 2.75) {
+          _promptScratch.text = term.solved
+            ? `${term.title} (Override Active)`
+            : `Press E · Access ${term.title}`;
+          _promptScratch.kind = 'puzzle_terminal';
+          return _promptScratch;
+        }
+      }
+    }
+    if (this.psychCollectibles) {
+      for (const ck of this.psychCollectibles.cursedKeys) {
+        if (!ck.collected && Math.abs(eye.y - ck.position.y) < 1.9 && eye.distanceTo(ck.position) < 2.65) {
+          _promptScratch.text = `Press E · Take ${ck.label}`;
+          _promptScratch.kind = 'cursed_key';
+          return _promptScratch;
+        }
+      }
+      const ph = this.psychCollectibles.phonePickup;
+      if (!ph.collected && Math.abs(eye.y - ph.position.y) < 1.9 && eye.distanceTo(ph.position) < 2.6) {
+        _promptScratch.text = 'Press E · Pick up Old Mobile Phone';
+        _promptScratch.kind = 'phone';
+        return _promptScratch;
+      }
+      for (const bat of this.psychCollectibles.batteries) {
+        if (!bat.collected && Math.abs(eye.y - bat.position.y) < 1.9 && eye.distanceTo(bat.position) < 2.55) {
+          _promptScratch.text = 'Press E · Pick up Battery Cell';
+          _promptScratch.kind = 'battery';
+          return _promptScratch;
+        }
       }
     }
     const elevPrompt = this.elevator.getNearbyInteract(eye, this.position);
@@ -861,6 +1285,14 @@ export class PlayerController {
         return _promptScratch;
       }
     }
+    for (const spot of this.hideSpots) {
+      if (Math.abs(eye.y - (spot.center.y + 1.0)) < 2.0 && eye.distanceTo(spot.center) < 2.55) {
+        _promptScratch.text =
+          spot.kind === 'desk' ? 'Press E · Hide Under Desk' : 'Press E · Hide in Alcove';
+        _promptScratch.kind = 'hide_spot';
+        return _promptScratch;
+      }
+    }
     for (const door of this.doors) {
       if (Math.abs(eye.y - door.center.y) < 2.0 && eye.distanceTo(door.center) < 3.2) {
         if (door.isExitDoor) {
@@ -869,6 +1301,12 @@ export class PlayerController {
               ? 'Press E · Unlock Main Exit & Escape'
               : `Main Exit Locked (${this.keycardsCollected}/${this.keycards.length} Keycards)`;
           _promptScratch.kind = this.keycardsCollected >= this.keycards.length ? 'door' : 'exit_locked';
+          return _promptScratch;
+        }
+        if ((door.lockedUntil ?? 0) > this.simElapsed) {
+          const secs = Math.max(1, Math.ceil((door.lockedUntil ?? 0) - this.simElapsed));
+          _promptScratch.text = `Locked (${secs}s) · Find Another Route`;
+          _promptScratch.kind = 'door_locked';
           return _promptScratch;
         }
         _promptScratch.text = `Press E · ${door.isOpen ? 'Close' : 'Open'} ${door.label}`;
@@ -931,10 +1369,22 @@ export class PlayerController {
       }
     }
 
-    if (e.code === 'KeyP') {
-      this.onPauseTrigger();
+    if (e.code === 'KeyR') {
+      this.reloadBattery();
+    } else if (e.code === 'KeyT') {
+      if (this.hasPhoneCheck?.()) {
+        this.onPhoneTrigger?.();
+      }
+    } else if (e.code === 'KeyP') {
+      if (this.hasPhoneCheck?.()) {
+        this.onPhoneTrigger?.();
+      } else {
+        this.onPauseTrigger();
+      }
     } else if (e.code === 'KeyM') {
       this.onMapTrigger();
+    } else if (e.code === 'KeyJ') {
+      this.onClueLogTrigger?.();
     }
   };
 

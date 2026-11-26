@@ -720,6 +720,7 @@ export class GiantSnakeModel {
   private currentJawOpen = 0.08;
   private currentSlopePitch = 0;
   private observeBlend = 0;
+  private inspectBlend = 0;
   private trackedHeadPitch = 0;
   private trackedHeadYawOff = 0;
   private lodAccum = 0;
@@ -1401,6 +1402,7 @@ export class GiantSnakeModel {
     this.currentJawOpen = 0.08;
     this.currentSlopePitch = 0;
     this.observeBlend = 0;
+    this.inspectBlend = 0;
     this.trackedHeadPitch = 0;
     this.trackedHeadYawOff = 0;
     this.segInitDone = false;
@@ -1709,7 +1711,8 @@ export class GiantSnakeModel {
     lookTargetPos?: THREE.Vector3,
     maxPosYawOff = 0.48,
     maxNegYawOff = 0.48,
-    sameFloorAsCam = true
+    sameFloorAsCam = true,
+    inspectingWeight = 0
   ): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
 
@@ -1727,8 +1730,16 @@ export class GiantSnakeModel {
     );
     const obs = this.observeBlend;
 
+    this.inspectBlend = THREE.MathUtils.damp(
+      this.inspectBlend,
+      THREE.MathUtils.clamp(inspectingWeight, 0, 1),
+      4.2,
+      safeDt
+    );
+    const ins = this.inspectBlend;
+
     // Monotonic phase progression (continuous across start/stop transitions — never resets or jumps)
-    this.breathPhase += safeDt * THREE.MathUtils.lerp(1.65, 2.05, obs);
+    this.breathPhase += safeDt * THREE.MathUtils.lerp(1.65, 2.35, Math.max(obs, ins));
     this.slitherPhase += safeDt * THREE.MathUtils.lerp(0.55, 2.25 + activeSpeed * 0.85, moveBlend);
 
     // Subtle living jaw snarl & deep chest breathing
@@ -1825,11 +1836,20 @@ export class GiantSnakeModel {
       maxPosYawOff
     );
 
+    const inspectSweepYaw = Math.sin(elapsed * 2.25) * 0.42 * ins;
+    const inspectPeerPitch = (0.14 + Math.sin(elapsed * 4.5) * 0.07) * ins;
+    const inspectRoll = Math.sin(elapsed * 2.25 + 0.6) * 0.14 * ins;
+
     const rawSlitherYaw =
       Math.sin(this.slitherPhase) * THREE.MathUtils.lerp(0.012, 0.068, moveBlend) * (1 - obs * 0.65) +
       Math.sin(this.breathPhase * 0.85) * 0.042 * obs +
-      this.trackedHeadYawOff;
-    const slitherYaw = THREE.MathUtils.clamp(rawSlitherYaw, -maxNegYawOff, maxPosYawOff);
+      this.trackedHeadYawOff +
+      inspectSweepYaw;
+    const slitherYaw = THREE.MathUtils.clamp(
+      rawSlitherYaw,
+      -(maxNegYawOff + ins * 0.25),
+      maxPosYawOff + ins * 0.25
+    );
     const basePoisePitch = THREE.MathUtils.lerp(
       targetHeadLift > 1.1 ? -0.10 : 0.04,
       this.trackedHeadPitch,
@@ -1838,11 +1858,13 @@ export class GiantSnakeModel {
     const headPitch =
       basePoisePitch +
       THREE.MathUtils.clamp(this.currentSlopePitch * 0.72, -0.34, 0.34) * (1 - obs * 0.5) +
-      Math.sin(this.breathPhase * 1.1) * 0.025 * obs;
+      Math.sin(this.breathPhase * 1.1) * 0.025 * obs +
+      inspectPeerPitch;
     const headRoll =
       Math.sin(this.slitherPhase * 0.5) * 0.035 * moveBlend +
       this.smoothedBank +
-      Math.sin(this.breathPhase * 0.72) * 0.055 * obs;
+      Math.sin(this.breathPhase * 0.72) * 0.055 * obs +
+      inspectRoll;
 
     this.headGroup.position.set(headBasePos.x, headWorldY, headBasePos.z);
     this.headGroup.rotation.set(headPitch, yaw + slitherYaw, headRoll);

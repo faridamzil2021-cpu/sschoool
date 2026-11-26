@@ -29,9 +29,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       ? 'Escaped Blackwood Academy'
       : 'Paused';
 
+  const deathFlavor =
+    hud.deathVariant === 'ambush_behind'
+      ? 'Ambushed from behind in the dark — you never heard it coming.'
+      : hud.deathVariant === 'drag_and_strike'
+      ? 'Knocked to the floor and dragged into the serpent’s jaws.'
+      : 'Cornered face-to-face and devoured by the giant serpent.';
+
   const subtitle =
     hud.phase === 'swallowed'
-      ? `The giant serpent caught you after ${hud.elapsedSeconds}s with ${hud.keycardsCollected}/${hud.totalKeycards} keycards.`
+      ? `${deathFlavor} (${hud.elapsedSeconds}s · ${hud.keycardsCollected}/${hud.totalKeycards} keycards)`
       : hud.phase === 'escaped'
       ? `You recovered all 3 security keycards and escaped in ${hud.elapsedSeconds} seconds.${
           hud.bestEscapeSeconds !== null ? ` Best escape: ${hud.bestEscapeSeconds}s.` : ''
