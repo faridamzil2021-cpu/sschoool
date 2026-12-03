@@ -22,7 +22,7 @@ win:
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: Snake-The-School-${version}-win-${arch}-${target}.${ext}
+  artifactName: Snake-The-School-${version}-win-${arch}-Setup.${ext}
 nsis:
   oneClick: false
   perMachine: false
