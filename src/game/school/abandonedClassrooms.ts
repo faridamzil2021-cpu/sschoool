@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/materialLibrary';
-import { AABBCollider, FLOOR_HEIGHT, GraphicsQuality, NavNode } from '../types';
+import { AABBCollider, FLOOR_HEIGHT, FloorId, GraphicsQuality, NavNode } from '../types';
 import {
   DoorSpawnSpec,
   KeycardSpawnSpec,
   LockerSpawnSpec,
 } from './schoolLayout';
+import { ReservedFurnitureBox } from './storageCabinets';
 
 export interface ExistingDeskAnchor {
   x: number;
@@ -31,6 +32,7 @@ export interface AbandonedClassroomsInput {
   navNodes?: Map<string, NavNode>;
   existingDesks?: ExistingDeskAnchor[];
   existingChairPositions?: Array<{ x: number; floor: 1 | 2 | 3; z: number }>;
+  reservedBoxes?: ReservedFurnitureBox[];
   track: <T extends THREE.BufferGeometry>(g: T) => T;
   highShadowCasters: THREE.Object3D[];
 }
@@ -272,6 +274,7 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
     navNodes,
     existingDesks = [],
     existingChairPositions = [],
+    reservedBoxes = [],
     track,
     highShadowCasters,
   } = input;
@@ -280,12 +283,12 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
   const dummy = new THREE.Object3D();
 
   // Build per-floor nav graph segments so no desk or chair can ever block any corridor/room path
-  const navEdgesByFloor = new Map<1 | 2 | 3, Array<[number, number, number, number]>>([
+  const navEdgesByFloor = new Map<FloorId, Array<[number, number, number, number]>>([
     [1, []],
     [2, []],
     [3, []],
   ]);
-  const navPtsByFloor = new Map<1 | 2 | 3, Array<[number, number]>>([
+  const navPtsByFloor = new Map<FloorId, Array<[number, number]>>([
     [1, []],
     [2, []],
     [3, []],
@@ -370,6 +373,27 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
     z <= bounds.maxZ - margin &&
     hasSolidFloorAt(bounds.floor, x, z);
 
+  const isInsideReservedBox = (
+    floor: 1 | 2 | 3,
+    x: number,
+    z: number,
+    pad: number
+  ): boolean => {
+    for (let i = 0; i < reservedBoxes.length; i++) {
+      const box = reservedBoxes[i];
+      if (box.floor !== floor) continue;
+      if (
+        x + pad > box.minX &&
+        x - pad < box.maxX &&
+        z + pad > box.minZ &&
+        z - pad < box.maxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const isSpotClear = (
     room: { floor: 1 | 2 | 3; minX: number; maxX: number; minZ: number; maxZ: number },
     x: number,
@@ -379,6 +403,7 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
     checkFootprints: boolean
   ): boolean => {
     if (!isInsideBounds(room, x, z, Math.max(0.42, radius + 0.22))) return false;
+    if (isInsideReservedBox(room.floor, x, z, radius + 0.08)) return false;
 
     const floorY = (room.floor - 1) * FLOOR_HEIGHT;
 
@@ -845,6 +870,7 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
     margin = 0.38
   ): boolean => {
     if (!isInsideBounds(bounds, x, z, margin)) return false;
+    if (isInsideReservedBox(bounds.floor, x, z, margin)) return false;
     for (let i = 0; i < keycards.length; i++) {
       const k = keycards[i];
       if (k.floor === bounds.floor && Math.hypot(x - k.x, z - k.z) < 1.35) return false;
@@ -867,6 +893,7 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
       const bx = cx + (rng() - 0.5) * 0.56;
       const bz = cz + (rng() - 0.5) * 0.56;
       if (!hasSolidFloorAt(floor, bx, bz)) continue;
+      if (isInsideReservedBox(floor, bx, bz, 0.25)) continue;
       garbageBags.push({
         x: bx,
         y: floorY + 0.002,
@@ -884,6 +911,7 @@ export function buildAbandonedClassroomDecor(input: AbandonedClassroomsInput): v
       const sx = cx + (rng() - 0.5) * 1.15;
       const sz = cz + (rng() - 0.5) * 1.15;
       if (!hasSolidFloorAt(floor, sx, sz)) continue;
+      if (isInsideReservedBox(floor, sx, sz, 0.16)) continue;
       if (rng() < 0.68) {
         crushedCans.push({
           x: sx,

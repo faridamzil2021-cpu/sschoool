@@ -1,25 +1,96 @@
 import React, { useRef } from 'react';
 import {
+  ArrowUp,
   BatteryCharging,
-  BellRing,
   BookOpen,
+  ChevronsUpDown,
+  DoorClosed,
+  DoorOpen,
+  EyeOff,
+  FileText,
   Flame,
   Flashlight,
+  Hand,
+  HeartPulse,
+  KeyRound,
+  LogOut,
   Map as MapIcon,
   Pause,
+  PlusSquare,
   Smartphone,
+  Terminal,
+  Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { HudSnapshot } from '../game/types';
+import { HudSnapshot, InteractActionKind } from '../game/types';
+import {
+  TOUCH_CONTROL_SIZES,
+  TouchControlsConfig,
+} from '../game/ui/controlsLayout';
+
+const CrouchSilhouetteIcon: React.FC<{ className?: string }> = ({ className = 'h-4 w-4' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <circle cx="13" cy="5.5" r="2.2" />
+    <path d="M12.5 8.5 9 12.5l4.5 2.5v5" />
+    <path d="M9 12.5 5.5 16.5" />
+    <path d="M12.5 10.5h4" />
+  </svg>
+);
+
+function renderInteractIcon(kind: InteractActionKind): React.ReactNode {
+  switch (kind) {
+    case 'hide':
+    case 'hide_spot':
+      return <EyeOff className="h-4 w-4" />;
+    case 'exit_locker':
+      return <LogOut className="h-4 w-4" />;
+    case 'keycard':
+    case 'fake_keycard':
+    case 'cursed_key':
+      return <KeyRound className="h-4 w-4" />;
+    case 'medkit':
+      return <PlusSquare className="h-4 w-4" />;
+    case 'battery':
+      return <BatteryCharging className="h-4 w-4" />;
+    case 'phone':
+      return <Smartphone className="h-4 w-4" />;
+    case 'lore_doc':
+    case 'clue_note':
+      return <FileText className="h-4 w-4" />;
+    case 'cctv_console':
+      return <Video className="h-4 w-4" />;
+    case 'puzzle_terminal':
+    case 'lab_device':
+      return <Terminal className="h-4 w-4" />;
+    case 'elevator_call':
+    case 'elevator_panel':
+      return <ChevronsUpDown className="h-4 w-4" />;
+    case 'drawer_close':
+    case 'cabinet_close':
+      return <DoorClosed className="h-4 w-4" />;
+    case 'door':
+    case 'secret_bookcase':
+    case 'basement_door':
+    case 'drawer_open':
+    case 'cabinet_open':
+      return <DoorOpen className="h-4 w-4" />;
+    case 'endless_clue':
+      return <Flame className="h-4 w-4" />;
+    default:
+      return <Hand className="h-4 w-4" />;
+  }
+}
 
 interface GameHUDProps {
   hud: HudSnapshot;
+  touchControlsConfig: TouchControlsConfig;
   onPause: () => void;
   onOpenMap: () => void;
   onOpenClues: () => void;
   onOpenPhone: () => void;
   onReloadBattery: () => void;
+  onUseMedkit: () => void;
   onToggleMute: () => void;
   onInteract: () => void;
   onJump: () => void;
@@ -39,11 +110,13 @@ function formatTime(totalSeconds: number): string {
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
+  touchControlsConfig,
   onPause,
   onOpenMap,
   onOpenClues,
   onOpenPhone,
   onReloadBattery,
+  onUseMedkit,
   onToggleMute,
   onInteract,
   onJump,
@@ -55,6 +128,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleElevatorDoors,
 }) => {
   const stickRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
   const lookPointerId = useRef<number | null>(null);
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -75,6 +149,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const handleStickUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (stickPointerId.current !== e.pointerId) return;
     stickPointerId.current = null;
+    if (knobRef.current) {
+      knobRef.current.style.transform = 'translate3d(0px, 0px, 0px)';
+    }
     onTouchMove(0, 0, false);
   };
 
@@ -91,6 +168,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     const clamped = Math.min(dist, maxR);
     const nx = dist > 2 ? (dx / dist) * (clamped / maxR) : 0;
     const ny = dist > 2 ? (-dy / dist) * (clamped / maxR) : 0;
+    if (knobRef.current) {
+      const visualScale = rect.width / Math.max(1, el.offsetWidth);
+      const localCap = (el.offsetWidth * 0.34);
+      const kx = dist > 2 ? Math.max(-localCap, Math.min(localCap, (dx / dist) * (clamped / visualScale))) : 0;
+      const ky = dist > 2 ? Math.max(-localCap, Math.min(localCap, (dy / dist) * (clamped / visualScale))) : 0;
+      knobRef.current.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0px)`;
+    }
     onTouchMove(nx, ny, dist > maxR * 0.85);
   };
 
@@ -118,8 +202,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     0.65,
     hud.snakeProximity * 0.45 + (hud.snakeAlertState === 'chase' ? 0.22 : 0)
   );
-  const allKeycardsFound = hud.keycardsCollected >= hud.totalKeycards;
   const isCinematicGrab = hud.capturePhase !== 'inactive';
+  const touchOpacity = touchControlsConfig.opacity;
+  const controlPos = touchControlsConfig.positions;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
@@ -170,27 +255,118 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* 5-Phase Standalone Cinematic Horror Capture: Letterbox Bars, Vignette, Bite Flash & Gullet Darkness */}
+      {/* Surprise Attack Bite Flash & Severe Injury Pulse */}
+      {!isCinematicGrab && (hud.surpriseAttackFlash ?? 0) > 0.02 && (
+        <div
+          className="pointer-events-none absolute inset-0 bg-[#7f0a12]"
+          style={{ opacity: Math.min(0.62, (hud.surpriseAttackFlash ?? 0) * 0.62) }}
+        />
+      )}
+      {!isCinematicGrab && (hud.injury?.health ?? 100) < 70 && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            opacity: Math.min(0.45, ((100 - (hud.injury?.health ?? 100)) / 100) * 0.52),
+            background:
+              'radial-gradient(circle at center, transparent 52%, rgba(127, 29, 29, 0.78) 100%)',
+          }}
+        />
+      )}
+
+      {/* Endless Corridor Spatial Distortion Vignette */}
+      {!isCinematicGrab && hud.endlessCorridorActive && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(circle at center, transparent 44%, rgba(69, 10, 18, 0.55) 100%)',
+          }}
+        />
+      )}
+
+      {/* 5-Phase Terrifying Cinematic Horror Capture Overlay */}
       {isCinematicGrab && (() => {
         const sp = hud.swallowProgress;
         const barBlend = Math.min(1, sp / 0.14);
         const bitePulse = hud.captureBiteFlash;
         const darkness = hud.captureDarkness;
-        const barPx = `${(barBlend * 8.5).toFixed(2)}vh`;
+        const barPx = `${(barBlend * 8.5).toFixed(2)}%`;
+        const strobePulse = 0.25 + 0.75 * Math.abs(Math.sin(sp * 58));
+        const jawClose =
+          hud.capturePhase === 'phase3_attack'
+            ? Math.min(1, Math.max(0, (sp - 0.50) / 0.16))
+            : hud.capturePhase === 'phase4_swallow' || hud.capturePhase === 'phase5_ending'
+            ? 1
+            : 0;
         return (
           <>
+            {/* Visceral Blood Vignette & Pulsing Strobe */}
             <div
               className="pointer-events-none absolute inset-0"
               style={{
-                opacity: Math.min(0.92, 0.28 + sp * 0.68 + bitePulse * 0.35),
+                opacity: Math.min(0.96, 0.38 + sp * 0.58 + bitePulse * 0.42),
                 background:
-                  'radial-gradient(circle at center, transparent 26%, rgba(92, 4, 10, 0.92) 100%)',
+                  'radial-gradient(circle at center, transparent 18%, rgba(122, 6, 14, 0.88) 72%, rgba(28, 0, 4, 0.98) 100%)',
               }}
             />
+
+            {/* Arterial Blood Veins & Terror Vignette SVG */}
+            <svg
+              viewBox="0 0 1280 720"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              style={{
+                opacity: Math.min(0.95, (0.35 + sp * 0.65) * (0.72 + strobePulse * 0.28)),
+              }}
+            >
+              <g stroke="#7f0912" strokeLinecap="round" fill="none" opacity="0.85">
+                <path d="M0,45 Q140,85 260,185 T420,280" strokeWidth="5" />
+                <path d="M85,0 Q135,120 195,210 T310,330" strokeWidth="3.5" />
+                <path d="M1280,60 Q1120,105 995,205 T840,295" strokeWidth="5.5" />
+                <path d="M1180,0 Q1120,130 1055,230 T945,345" strokeWidth="3.2" />
+                <path d="M0,675 Q150,625 275,520 T440,440" strokeWidth="5.5" />
+                <path d="M110,720 Q165,595 230,505 T335,410" strokeWidth="3.4" />
+                <path d="M1280,665 Q1110,615 980,505 T830,425" strokeWidth="5" />
+                <path d="M1175,720 Q1115,590 1045,495 T930,400" strokeWidth="3.5" />
+              </g>
+              <g stroke="#b91c1c" strokeLinecap="round" fill="none" opacity="0.55">
+                <path d="M360,120 L485,295 M395,95 L520,275 M430,85 L550,255" strokeWidth="2.5" />
+                <path d="M920,115 L790,295 M885,90 L760,270" strokeWidth="2.5" />
+              </g>
+            </svg>
+
+            {/* Closing Giant Jaw Fang Silhouettes During Strike Lunge */}
+            {jawClose > 0.02 && (
+              <svg
+                viewBox="0 0 1280 720"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full"
+                style={{ opacity: Math.min(0.95, jawClose * 1.1) }}
+              >
+                <path
+                  d={`M0,0 L1280,0 L1280,${110 * jawClose} L1120,${180 * jawClose} L1010,${95 * jawClose} L870,${280 * jawClose} L760,${115 * jawClose} L640,${215 * jawClose} L520,${115 * jawClose} L410,${280 * jawClose} L270,${95 * jawClose} L160,${180 * jawClose} L0,${110 * jawClose} Z`}
+                  fill="#050002"
+                />
+                <path
+                  d={`M0,720 L1280,720 L1280,${720 - 110 * jawClose} L1140,${720 - 190 * jawClose} L995,${720 - 95 * jawClose} L860,${720 - 255 * jawClose} L745,${720 - 110 * jawClose} L640,${720 - 210 * jawClose} L535,${720 - 110 * jawClose} L420,${720 - 255 * jawClose} L285,${720 - 95 * jawClose} L140,${720 - 190 * jawClose} L0,${720 - 110 * jawClose} Z`}
+                  fill="#050002"
+                />
+              </svg>
+            )}
+
+            {/* Visceral Horror Crimson Strobe & Bite Flash */}
+            {(hud.capturePhase === 'phase1_grab' || hud.capturePhase === 'phase2_closeup') && (
+              <div
+                className="pointer-events-none absolute inset-0 bg-[#6e040c]"
+                style={{ opacity: strobePulse * 0.16 }}
+              />
+            )}
             {bitePulse > 0.02 && (
               <div
-                className="pointer-events-none absolute inset-0 bg-[#5e0408]"
-                style={{ opacity: Math.min(0.65, bitePulse * 0.65) }}
+                className="pointer-events-none absolute inset-0 bg-[#7f050d]"
+                style={{ opacity: Math.min(0.75, bitePulse * 0.78) }}
               />
             )}
             {darkness > 0.01 && (
@@ -213,60 +389,41 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Top Perimeter Cluster */}
       {!isCinematicGrab && (
-      <div className="flex items-start justify-between p-4 sm:p-5">
-        {/* Floor, Zone, Timer & Alert */}
-        <div className="rounded-md border border-white/10 bg-[#090c10]/82 px-3.5 py-2 text-xs text-zinc-200">
+      <div className="relative z-20 flex items-start justify-between p-3.5">
+        {/* Floor, Zone & Timer Badge (No Pop-up Alerts) */}
+        <div className="rounded-md border border-white/10 bg-[#090c10]/82 px-3 py-1.5 text-[11px] text-zinc-200">
           <div className="flex items-center gap-2 font-medium">
-            <span className="text-amber-400">Floor {hud.floor}</span>
+            <span className="text-amber-400">
+              {hud.floor === 0 ? 'Floor B' : `Floor ${hud.floor}`}
+            </span>
             <span aria-hidden="true" className="text-zinc-500">·</span>
             <span>{hud.zoneName}</span>
             <span aria-hidden="true" className="text-zinc-500">·</span>
             <span className="font-mono-num text-zinc-400">{formatTime(hud.elapsedSeconds)}</span>
+            <span
+              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wider uppercase ${
+                hud.difficultyMode === 'nightmare'
+                  ? 'border-red-500/60 bg-red-950/60 text-red-300'
+                  : 'border-amber-500/35 bg-amber-950/35 text-amber-300'
+              }`}
+            >
+              {hud.difficultyMode}
+            </span>
           </div>
-          {allKeycardsFound && hud.snakeAlertState !== 'chase' && (
-            <div className="mt-1 text-[11px] font-medium text-emerald-400">
-              All keycards secured — escape via 1F South Main Exit
-            </div>
-          )}
-          {hud.snakeObserved && hud.progressionTier < 3 && (
-            <div className="mt-1 text-[11px] font-semibold text-sky-300">
-              Eye contact holding it back — keep watching or back away
-            </div>
-          )}
-          {!hud.snakeObserved && hud.snakeAlertState === 'investigate' && hud.snakeProximity > 0.25 && (
-            <div className="mt-1 text-[11px] font-medium text-amber-300">
-              It heard your trail — searching nearby
-            </div>
-          )}
-          {hud.progressionTier >= 3 && hud.snakeAlertState === 'chase' && (
-            <div className="mt-1 text-[11px] font-semibold text-red-400">
-              Final hunt — the giant serpent is hunting relentlessly!
-            </div>
-          )}
-          {hud.progressionTier < 3 && !hud.snakeObserved && hud.snakeAlertState === 'chase' && (
-            <div className="mt-1 text-[11px] font-semibold text-red-400">
-              Serpent pursuing — run or hide in a locker
-            </div>
-          )}
-          {hud.isHiding && (hud.hidingSuspicion ?? 0) >= 0.34 && (
-            <div className="mt-1 text-[11px] font-medium text-amber-300">
-              Spot familiar — the serpent may search here
-            </div>
-          )}
         </div>
 
-        {/* Keycards & Clues/Map/Audio/Pause Actions */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div className="flex h-10 items-center gap-2.5 rounded-md border border-white/10 bg-[#090c10]/85 px-3 text-xs font-medium text-zinc-100">
-            <svg viewBox="0 0 20 14" className="h-3.5 w-5 text-sky-400" fill="none" aria-hidden="true">
+        {/* Keycards & Icon-Only Clues/Map/Audio/Pause Actions */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="flex h-8 items-center gap-2 rounded-md border border-white/10 bg-[#090c10]/85 px-2.5 text-[11px] font-medium text-zinc-100">
+            <svg viewBox="0 0 20 14" className="h-3 w-4 text-sky-400" fill="none" aria-hidden="true">
               <rect x="1" y="1" width="18" height="12" rx="2" stroke="currentColor" strokeWidth="1.6" />
               <line x1="1" y1="5" x2="19" y2="5" stroke="currentColor" strokeWidth="1.6" />
             </svg>
             <span className="font-mono-num">
               {hud.keycardsCollected}/{hud.totalKeycards}
             </span>
-            <span aria-hidden="true" className="hidden text-zinc-600 sm:inline">|</span>
-            <span className="hidden items-center gap-1.5 text-[11px] sm:flex">
+            <span aria-hidden="true" className="text-zinc-600">|</span>
+            <span className="flex items-center gap-1 text-[10px]">
               {([1, 2, 3] as const).map((fl) => {
                 const got = hud.collectedKeycardFloors.includes(fl);
                 return (
@@ -284,9 +441,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           {(hud.cursedKeysCollected ?? 0) > 0 && (
             <div
               title="Cursed Relics Collected"
-              className="hidden h-10 items-center gap-1.5 rounded-md border border-red-500/30 bg-[#15080b]/88 px-2.5 text-xs font-medium text-red-200 sm:flex"
+              className="flex h-8 items-center gap-1 rounded-md border border-red-500/30 bg-[#15080b]/88 px-2 text-[11px] font-medium text-red-200"
             >
-              <Flame className="h-3.5 w-3.5 text-red-400" />
+              <Flame className="h-3 w-3 text-red-400" />
               <span className="font-mono-num">
                 {hud.cursedKeysCollected}/{hud.totalCursedKeys ?? 2}
               </span>
@@ -297,17 +454,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               onClick={onOpenPhone}
-              aria-label="Open Mobile Phone Messages"
-              title="Mobile Messages (P)"
-              className={`relative flex h-10 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors ${
+              aria-label="Open Smartphone"
+              title="Smartphone (P)"
+              className={`relative flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
                 hud.phoneRinging
                   ? 'border-red-500/70 bg-[#1b0a0d] text-red-200'
+                  : hud.phoneVibrating
+                  ? 'border-amber-400/70 bg-[#1a130b] text-amber-200'
                   : 'border-white/10 bg-[#090c10]/85 text-zinc-200 hover:border-white/25 hover:text-white'
               }`}
             >
-              <Smartphone className="h-4 w-4 text-sky-400" />
+              <Smartphone className="h-3.5 w-3.5 text-sky-400" />
               {(hud.unreadMessages ?? 0) > 0 && (
-                <span className="font-mono-num rounded bg-sky-500 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950">
+                <span className="font-mono-num absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-sky-500 px-0.5 text-[8px] font-bold text-zinc-950">
                   {hud.unreadMessages}
                 </span>
               )}
@@ -318,13 +477,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             type="button"
             onClick={onOpenClues}
             aria-label="Open Investigation Clues"
-            title="Clues & Notes (J)"
-            className="flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-[#090c10]/85 px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+            title="Clues & Lore Files (J)"
+            className="flex h-8 items-center justify-center gap-1 rounded-md border border-white/10 bg-[#090c10]/85 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
           >
-            <BookOpen className="h-4 w-4 text-amber-400" />
-            <span className="hidden font-mono-num sm:inline">
-              {hud.clues?.length ?? 0}/8
-            </span>
+            <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+            {!hud.touchMode && (
+              <span className="font-mono-num">
+                {hud.clues?.length ?? 0}/14
+              </span>
+            )}
           </button>
 
           <button
@@ -332,28 +493,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onClick={onOpenMap}
             aria-label="Open School Blueprint Map"
             title="School Map (M)"
-            className="flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-[#090c10]/85 px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+            className="flex h-8 items-center justify-center gap-1 rounded-md border border-white/10 bg-[#090c10]/85 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
           >
-            <MapIcon className="h-4 w-4" />
-            <span className="hidden sm:inline">Map</span>
+            <MapIcon className="h-3.5 w-3.5" />
+            {!hud.touchMode && <span>Map</span>}
           </button>
 
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={hud.muted ? 'Unmute Audio' : 'Mute Audio'}
-            className="flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#090c10]/85 text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-[#090c10]/85 text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
           >
-            {hud.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            {hud.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
 
           <button
             type="button"
             onClick={onPause}
             aria-label="Pause Game"
-            className="flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#090c10]/85 text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-[#090c10]/85 text-zinc-200 transition-colors hover:border-white/25 hover:text-white"
           >
-            <Pause className="h-4 w-4" />
+            <Pause className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -361,7 +522,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Key 3 Final Escape Countdown */}
       {!isCinematicGrab && hud.escapeCountdownSeconds !== null && hud.escapeCountdownMax !== null && (
-        <div className="pointer-events-none mx-auto mt-1 flex max-w-xs justify-center px-4 sm:absolute sm:top-4 sm:left-1/2 sm:mt-0 sm:-translate-x-1/2">
+        <div className="pointer-events-none absolute top-3.5 left-1/2 flex w-full max-w-xs -translate-x-1/2 justify-center px-4">
           <div
             className={`w-full min-w-[210px] rounded-md border px-3.5 py-2 text-center shadow-2xl ${
               hud.escapeCountdownSeconds <= 15
@@ -401,97 +562,114 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* School Bell Emergency Alert */}
-      {!isCinematicGrab && hud.bellEventActive && (
-        <div className="mx-auto mt-1 flex max-w-xs justify-center px-4">
-          <div className="flex items-center gap-2 rounded-md border border-red-500/45 bg-[#19080b]/92 px-3 py-1.5 text-[11px] font-semibold text-red-200">
-            <BellRing className="h-3.5 w-3.5 text-red-400" />
-            <span>SCHOOL BELL RINGING — STAY ALERT</span>
-          </div>
-        </div>
-      )}
-
-      {/* Mysterious Phone SMS Toast */}
-      {!isCinematicGrab && hud.latestPhoneToast && !hud.phoneOpen && (
-        <div className="mx-auto mt-1.5 flex max-w-sm justify-center px-4">
-          <div className="flex w-full items-start gap-2.5 rounded-lg border border-sky-400/35 bg-[#09111a]/94 px-3.5 py-2.5 text-left shadow-xl">
-            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between text-[10px]">
-                <span className="font-bold tracking-wider text-sky-300 uppercase">
-                  {hud.latestPhoneToast.sender}
-                </span>
-                <span className="text-zinc-400">Press P</span>
-              </div>
-              <p className="mt-0.5 truncate text-xs text-zinc-100">
-                {hud.latestPhoneToast.body}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Status Notification Banner */}
-      {!isCinematicGrab && hud.statusBanner && (
-        <div
-          className={`mx-auto max-w-md px-4 text-center ${
-            hud.escapeCountdownSeconds !== null ? 'mt-2 sm:mt-16' : 'mt-1'
-          }`}
-        >
-          <div className="inline-block rounded-md border border-amber-500/30 bg-[#0b0f14]/88 px-4 py-2 text-xs font-medium text-amber-200">
-            {hud.statusBanner}
-          </div>
-        </div>
-      )}
-
       {/* Center Crosshair & Interaction Prompt */}
-      {hud.swallowProgress === 0 && hud.hidingPhase !== 'entering' && hud.hidingPhase !== 'exiting' && (
+      {hud.swallowProgress === 0 && !hud.activeDocument && hud.hidingPhase !== 'entering' && hud.hidingPhase !== 'exiting' && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
           <div className="h-1.5 w-1.5 rounded-full bg-white/75 shadow-[0_0_4px_rgba(0,0,0,0.9)]" />
-          {hud.promptText && (
+          {!hud.touchMode && hud.promptText && (
             <div className="mt-5 rounded-md border border-white/15 bg-[#090c10]/88 px-3.5 py-1.5 text-xs font-medium text-zinc-100">
-              {hud.touchMode
-                ? hud.interactKind === 'hide'
-                  ? 'Tap Hide to Enter Locker'
-                  : hud.interactKind === 'exit_locker'
-                  ? 'Tap Exit to Leave Locker'
-                  : hud.promptText.replace('Press E · ', 'Tap Interact · ')
-                : hud.promptText}
+              {hud.promptText}
             </div>
           )}
         </div>
       )}
 
-      {/* Touch Look Surface (Right Half of Screen when Touch Mode enabled) */}
+      {/* Touch Look Surface (Right Area of Screen when Touch Mode enabled) */}
       {!isCinematicGrab && hud.touchMode && (
         <div
           onPointerDown={handleLookDown}
           onPointerMove={handleLookMove}
           onPointerUp={handleLookUp}
           onPointerCancel={handleLookUp}
-          className="pointer-events-auto absolute inset-y-16 right-0 left-1/3 z-0"
+          className="pointer-events-auto absolute inset-y-12 right-0 left-1/3 z-0"
         />
       )}
 
-      {/* Bottom Perimeter Status: Posture, Flashlight & Battery Meter */}
+      {/* Compact Status Readout: Top-Left under badge in Touch Mode so dragged buttons never collide */}
       {!isCinematicGrab && (
-      <div className="pointer-events-none absolute bottom-4 left-4 flex flex-col gap-1.5">
-        <div className="rounded-md border border-white/10 bg-[#090c10]/86 px-3 py-2 text-xs text-zinc-300">
-          <div className="flex items-center gap-2 text-[11px] text-zinc-300">
-            <span>
+      <div
+        className={`pointer-events-none absolute flex flex-col gap-1 ${
+          hud.touchMode ? 'top-[50px] left-3.5 w-[166px]' : 'bottom-4 left-4'
+        }`}
+      >
+        {hud.injury && (
+          <div
+            className={`rounded-md border border-white/10 bg-[#090c10]/86 text-zinc-200 ${
+              hud.touchMode ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <span className="flex items-center gap-1 font-medium">
+                <HeartPulse
+                  className={`h-3 w-3 ${
+                    hud.injury.health <= 35
+                      ? 'text-red-400'
+                      : hud.injury.health <= 70
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                  }`}
+                />
+                <span className="font-mono-num font-semibold">
+                  {Math.ceil(hud.injury.health)}/100 HP
+                </span>
+                {hud.injury.severity !== 'none' && !hud.touchMode && (
+                  <span className="text-[10px] font-semibold text-red-300 uppercase">
+                    · {hud.injury.severity}
+                  </span>
+                )}
+              </span>
+              <span className="font-mono-num text-[10px] text-zinc-400">
+                Kits:{hud.injury.medkitsCarried}/{hud.injury.maxMedkits}
+              </span>
+            </div>
+            <div
+              className={`mt-1 overflow-hidden rounded-sm bg-white/10 ${
+                hud.touchMode ? 'h-1 w-full' : 'h-1.5 w-36'
+              }`}
+            >
+              <div
+                className={`h-full transition-[width] duration-150 ${
+                  hud.injury.health <= 35
+                    ? 'bg-red-500'
+                    : hud.injury.health <= 70
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, hud.injury.health))}%` }}
+              />
+            </div>
+            {!hud.touchMode && hud.injury.health < 100 && hud.injury.medkitsCarried > 0 && (
+              <button
+                type="button"
+                onClick={onUseMedkit}
+                className="pointer-events-auto mt-1.5 flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <PlusSquare className="h-3 w-3" />
+                <span>Use Medkit (H)</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div
+          className={`rounded-md border border-white/10 bg-[#090c10]/86 text-zinc-300 ${
+            hud.touchMode ? 'px-2.5 py-1.5 text-[10px]' : 'px-3 py-2 text-xs'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5 text-[10px] text-zinc-300">
+            <span className="truncate">
               {hud.isHiding
                 ? 'Hidden'
                 : hud.isCrouching
-                ? 'Crouching'
+                ? 'Crouch'
                 : hud.isSprinting
-                ? 'Sprinting'
-                : 'Standing'}
+                ? 'Sprint'
+                : 'Stand'}
+              {' · '}
+              {hud.flashlightOn ? 'Light' : 'Dark'}
             </span>
-            <span aria-hidden="true" className="text-zinc-500">·</span>
-            <span>Light {hud.flashlightOn ? 'On' : 'Off'}</span>
-            <span aria-hidden="true" className="text-zinc-500">·</span>
             <span
-              className={`font-mono-num font-semibold ${
+              className={`font-mono-num shrink-0 font-semibold ${
                 (hud.batteryPct ?? 100) <= 20
                   ? 'text-red-400'
                   : (hud.batteryPct ?? 100) <= 45
@@ -502,8 +680,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {Math.ceil(hud.batteryPct ?? 100)}%
             </span>
           </div>
-          <div className="mt-1.5 flex items-center gap-2">
-            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
+          <div className="mt-1 flex items-center gap-2">
+            <div
+              className={`overflow-hidden rounded-sm bg-white/10 ${
+                hud.touchMode ? 'h-1 flex-1' : 'h-1.5 w-28'
+              }`}
+            >
               <div
                 className={`h-full transition-[width] duration-150 ${
                   (hud.batteryPct ?? 100) <= 20
@@ -515,32 +697,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 style={{ width: `${Math.max(0, Math.min(100, hud.batteryPct ?? 100))}%` }}
               />
             </div>
-            <span className="font-mono-num text-[10px] text-zinc-400">
-              +{hud.spareBatteries ?? 0} cells
+            <span className="font-mono-num text-[9px] text-zinc-400">
+              +{hud.spareBatteries ?? 0}
             </span>
           </div>
           {(hud.batteryPct ?? 100) <= 25 && (hud.spareBatteries ?? 0) > 0 && (
             <button
               type="button"
               onClick={onReloadBattery}
-              className="pointer-events-auto mt-1.5 flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
+              className="pointer-events-auto mt-1 flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25"
             >
               <BatteryCharging className="h-3 w-3" />
-              <span>Reload Battery (R)</span>
+              <span>{hud.touchMode ? 'Reload' : 'Reload Battery (R)'}</span>
             </button>
           )}
         </div>
       </div>
       )}
 
-      {/* Elevator Cabin Floor Panel (Desktop 1/2/3 keys or Click/Touch Buttons) */}
+      {/* Elevator Cabin Floor Panel */}
       {hud.elevator.insideCabin && !hud.isHiding && hud.swallowProgress === 0 && (
         <div
-          className={`pointer-events-auto absolute right-4 bottom-40 z-20 w-44 rounded-lg border bg-[#090d14]/92 p-3 text-zinc-100 shadow-2xl sm:bottom-6 ${
+          className={`pointer-events-auto absolute z-20 rounded-lg border bg-[#090d14]/92 text-zinc-100 shadow-2xl ${
+            hud.touchMode ? 'right-3.5 top-14 w-40 p-2.5' : 'right-4 bottom-5 w-44 p-3'
+          } ${
             hud.elevator.stalled ? 'border-red-500/60' : 'border-sky-400/35'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-white/10 pb-2 text-[11px]">
+          <div className="flex items-center justify-between border-b border-white/10 pb-1.5 text-[10px]">
             <span className="font-semibold tracking-wider text-zinc-400 uppercase">Elevator</span>
             <span
               className={`font-mono-num font-bold ${
@@ -554,7 +738,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 : `• ${hud.elevator.displayFloor}F`}
             </span>
           </div>
-          <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+          <div className="mt-2 grid grid-cols-3 gap-1">
             {([1, 2, 3] as const).map((fl) => {
               const isTarget =
                 (hud.elevator.phase === 'moving' || hud.elevator.phase === 'closing') &&
@@ -565,7 +749,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   key={fl}
                   type="button"
                   onClick={() => onSelectElevatorFloor(fl)}
-                  className={`flex min-h-[42px] items-center justify-center rounded border text-xs font-bold transition-colors active:scale-95 ${
+                  className={`flex min-h-[34px] items-center justify-center rounded border text-[11px] font-bold transition-colors active:scale-95 ${
                     isTarget
                       ? 'border-amber-400 bg-amber-500/25 text-amber-200'
                       : isHere
@@ -582,7 +766,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             type="button"
             onClick={onToggleElevatorDoors}
             disabled={hud.elevator.phase === 'moving'}
-            className={`mt-2 flex min-h-[36px] w-full items-center justify-center rounded border bg-[#121824] text-[11px] font-medium transition-colors hover:border-white/30 hover:text-white disabled:opacity-75 ${
+            className={`mt-1.5 flex min-h-[30px] w-full items-center justify-center rounded border bg-[#121824] text-[10px] font-medium transition-colors hover:border-white/30 hover:text-white disabled:opacity-75 ${
               hud.elevator.stalled
                 ? 'border-red-500/40 text-red-300'
                 : 'border-white/15 text-zinc-300'
@@ -601,88 +785,165 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Subtle Desktop Mouse Aim Cue when Pointer Not Locked */}
       {!hud.touchMode && !hud.pointerLocked && !hud.isHiding && hud.swallowProgress === 0 && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 hidden justify-center sm:flex">
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
           <div className="rounded-md border border-white/10 bg-[#090c10]/78 px-3 py-1.5 text-[11px] text-zinc-400">
-            Click viewport to lock mouse aim · M Map · J Clues · R Battery · {hud.hasPhone ? 'P Phone · ' : ''}F Light · Esc Pause
+            Click viewport to lock mouse aim · M Map · J Clues · H Medkit · R Battery · {hud.hasPhone ? 'P Phone · ' : ''}F Light · Esc Pause
           </div>
         </div>
       )}
 
-      {/* Android / Mobile Touch Controls */}
+      {/* Customizable, Icon-Only Mobile Touch Controls */}
       {!isCinematicGrab && hud.touchMode && (
         <>
-          {/* Left Virtual Thumbstick */}
+          {/* Movable Virtual Thumbstick */}
           <div
             ref={stickRef}
             onPointerDown={handleStickDown}
             onPointerMove={handleStickMove}
             onPointerUp={handleStickUp}
             onPointerCancel={handleStickUp}
-            className="pointer-events-auto absolute bottom-24 left-5 z-20 flex h-28 w-28 items-center justify-center rounded-full border border-white/20 bg-[#0b0e14]/65"
+            style={{
+              left: controlPos.stick.x,
+              top: controlPos.stick.y,
+              width: TOUCH_CONTROL_SIZES.stick.w,
+              height: TOUCH_CONTROL_SIZES.stick.h,
+              opacity: touchOpacity,
+            }}
+            className="pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border border-white/25 bg-[#0b0e14]/70"
           >
-            <div className="h-10 w-10 rounded-full border border-white/30 bg-zinc-200/25" />
+            <div
+              ref={knobRef}
+              className="h-8 w-8 rounded-full border border-white/40 bg-zinc-200/35 transition-transform duration-75 will-change-transform"
+            />
           </div>
 
-          {/* Right Ergonomic Action Buttons (>= 48px) */}
-          <div className="pointer-events-auto absolute right-4 bottom-6 z-20 grid grid-cols-2 gap-2.5">
+          {/* Movable Icon-Only Interact Button */}
+          <button
+            type="button"
+            onClick={onInteract}
+            aria-label="Interact"
+            style={{
+              left: controlPos.interact.x,
+              top: controlPos.interact.y,
+              width: TOUCH_CONTROL_SIZES.interact.w,
+              height: TOUCH_CONTROL_SIZES.interact.h,
+              opacity: touchOpacity,
+            }}
+            className="pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border border-amber-400/60 bg-amber-600/90 text-zinc-950 shadow-lg active:scale-95"
+          >
+            {renderInteractIcon(hud.interactKind)}
+          </button>
+
+          {/* Movable Icon-Only Jump Button */}
+          <button
+            type="button"
+            onClick={onJump}
+            aria-label="Jump"
+            style={{
+              left: controlPos.jump.x,
+              top: controlPos.jump.y,
+              width: TOUCH_CONTROL_SIZES.jump.w,
+              height: TOUCH_CONTROL_SIZES.jump.h,
+              opacity: touchOpacity,
+            }}
+            className="pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border border-white/25 bg-[#0d1117]/88 text-zinc-100 shadow-lg active:scale-95"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
+
+          {/* Movable Icon-Only Crouch Button */}
+          <button
+            type="button"
+            onClick={onToggleCrouch}
+            aria-label="Toggle Crouch"
+            style={{
+              left: controlPos.crouch.x,
+              top: controlPos.crouch.y,
+              width: TOUCH_CONTROL_SIZES.crouch.w,
+              height: TOUCH_CONTROL_SIZES.crouch.h,
+              opacity: touchOpacity,
+            }}
+            className={`pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border shadow-lg active:scale-95 ${
+              hud.isCrouching
+                ? 'border-amber-400 bg-amber-500/30 text-amber-200'
+                : 'border-white/25 bg-[#0d1117]/88 text-zinc-100'
+            }`}
+          >
+            <CrouchSilhouetteIcon className="h-4 w-4" />
+          </button>
+
+          {/* Movable Icon-Only Flashlight Button */}
+          <button
+            type="button"
+            onClick={onToggleFlashlight}
+            aria-label="Toggle Flashlight"
+            style={{
+              left: controlPos.flashlight.x,
+              top: controlPos.flashlight.y,
+              width: TOUCH_CONTROL_SIZES.flashlight.w,
+              height: TOUCH_CONTROL_SIZES.flashlight.h,
+              opacity: touchOpacity,
+            }}
+            className={`pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border shadow-lg active:scale-95 ${
+              hud.flashlightOn
+                ? 'border-sky-400/60 bg-sky-500/25 text-sky-200'
+                : 'border-white/25 bg-[#0d1117]/88 text-zinc-300'
+            }`}
+          >
+            <Flashlight className="h-4 w-4" />
+          </button>
+
+          {/* Movable Icon-Only Smartphone Button */}
+          {hud.hasPhone && (
             <button
               type="button"
-              onClick={onInteract}
-              className="flex h-12 min-w-[68px] items-center justify-center rounded-md border border-amber-500/40 bg-amber-600/85 px-3 text-xs font-semibold text-zinc-950 active:scale-95"
-            >
-              {hud.interactKind === 'hide' || hud.interactKind === 'hide_spot'
-                ? 'Hide'
-                : hud.interactKind === 'exit_locker'
-                ? 'Exit'
-                : hud.interactKind === 'keycard' || hud.interactKind === 'fake_keycard' || hud.interactKind === 'cursed_key'
-                ? 'Grab'
-                : hud.interactKind === 'battery'
-                ? 'Cell'
-                : hud.interactKind === 'phone'
-                ? 'Phone'
-                : hud.interactKind === 'clue_note'
-                ? 'Read'
-                : hud.interactKind === 'puzzle_terminal'
-                ? 'Terminal'
-                : hud.interactKind === 'elevator_call'
-                ? 'Call Lift'
-                : hud.interactKind === 'elevator_panel'
-                ? 'Doors'
-                : hud.interactKind === 'door'
-                ? 'Open'
-                : 'Interact'}
-            </button>
-            <button
-              type="button"
-              onClick={onJump}
-              className="flex h-12 min-w-[68px] items-center justify-center rounded-md border border-white/20 bg-[#0d1117]/85 px-3 text-xs font-medium text-zinc-100 active:scale-95"
-            >
-              Jump
-            </button>
-            <button
-              type="button"
-              onClick={onToggleCrouch}
-              className={`flex h-12 min-w-[68px] items-center justify-center rounded-md border px-3 text-xs font-medium active:scale-95 ${
-                hud.isCrouching
-                  ? 'border-amber-400 bg-amber-500/25 text-amber-200'
-                  : 'border-white/20 bg-[#0d1117]/85 text-zinc-100'
+              onClick={onOpenPhone}
+              aria-label="Open Smartphone"
+              style={{
+                left: controlPos.phone.x,
+                top: controlPos.phone.y,
+                width: TOUCH_CONTROL_SIZES.phone.w,
+                height: TOUCH_CONTROL_SIZES.phone.h,
+                opacity: touchOpacity,
+              }}
+              className={`pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border shadow-lg active:scale-95 ${
+                hud.phoneRinging
+                  ? 'border-red-500/75 bg-[#1b0a0d] text-red-200'
+                  : hud.phoneVibrating
+                  ? 'border-amber-400/75 bg-[#1a130b] text-amber-200'
+                  : 'border-sky-400/45 bg-[#09121d]/90 text-sky-200'
               }`}
             >
-              Crouch
+              <Smartphone className="h-4 w-4" />
+              {(hud.unreadMessages ?? 0) > 0 && (
+                <span className="font-mono-num absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold text-zinc-950">
+                  {hud.unreadMessages}
+                </span>
+              )}
             </button>
+          )}
+
+          {/* Movable Icon-Only Medkit Button */}
+          {hud.injury && hud.injury.health < 100 && hud.injury.medkitsCarried > 0 && (
             <button
               type="button"
-              onClick={onToggleFlashlight}
-              aria-label="Toggle Flashlight"
-              className={`flex h-12 min-w-[68px] items-center justify-center rounded-md border px-3 text-xs font-medium active:scale-95 ${
-                hud.flashlightOn
-                  ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
-                  : 'border-white/20 bg-[#0d1117]/85 text-zinc-300'
-              }`}
+              onClick={onUseMedkit}
+              aria-label="Use Medkit"
+              style={{
+                left: controlPos.medkit.x,
+                top: controlPos.medkit.y,
+                width: TOUCH_CONTROL_SIZES.medkit.w,
+                height: TOUCH_CONTROL_SIZES.medkit.h,
+                opacity: touchOpacity,
+              }}
+              className="pointer-events-auto absolute z-20 flex items-center justify-center rounded-full border border-emerald-400/60 bg-emerald-600/90 text-zinc-950 shadow-lg active:scale-95"
             >
-              <Flashlight className="h-4 w-4" />
+              <PlusSquare className="h-4 w-4" />
+              <span className="font-mono-num absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zinc-950 px-1 text-[9px] font-bold text-emerald-300 ring-1 ring-emerald-400/50">
+                {hud.injury.medkitsCarried}
+              </span>
             </button>
-          </div>
+          )}
         </>
       )}
     </div>

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
-import { AABBCollider, FLOOR_HEIGHT } from '../types';
+import { AABBCollider, FLOOR_HEIGHT, FloorId } from '../types';
 
 interface DollAnchor {
   floor: 1 | 2 | 3;
@@ -157,7 +157,7 @@ export class HauntedDollSystem {
 
   public isObservedByCamera(
     camera: THREE.Camera,
-    collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>
+    collidersByFloor: Map<FloorId, AABBCollider[]>
   ): boolean {
     if (!this.isVisibleInWorld || !this.root.visible) return false;
     this.tmpDollEye.set(this.root.position.x, this.root.position.y + 0.96, this.root.position.z);
@@ -205,7 +205,7 @@ export class HauntedDollSystem {
   public update(
     dt: number,
     camera: THREE.Camera,
-    collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>,
+    collidersByFloor: Map<FloorId, AABBCollider[]>,
     difficultyLevel: number,
     audio: HorrorAudio
   ): boolean {

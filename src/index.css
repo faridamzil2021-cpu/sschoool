@@ -13,6 +13,34 @@
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     touch-action: none;
   }
+
+  #root {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+.game-stage-16x9 {
+  position: relative;
+  overflow: hidden;
+  background-color: #03050a;
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: min(100vh, calc(100vw * 9 / 16));
+  width: min(100dvw, calc(100dvh * 16 / 9));
+  height: min(100dvh, calc(100dvw * 9 / 16));
+  aspect-ratio: 16 / 9;
+  flex-shrink: 0;
+}
+
+.game-ui-stage-16x9 {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: 720px;
+  transform-origin: top left;
+  pointer-events: none;
 }
 
 .font-display {
@@ -23,3 +51,12 @@
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+.font-arabic {
+  font-family: "Amiri", "Cairo", Georgia, serif;
+}
+
+.font-arabic-sans {
+  font-family: "Cairo", "Amiri", sans-serif;
+}
+

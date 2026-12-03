@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
-import { FLOOR_HEIGHT, PhoneMessageEntry, SnakeAIState } from '../types';
+import {
+  FLOOR_HEIGHT,
+  FloorId,
+  PhoneAppId,
+  PhoneMessageEntry,
+  PhonePhotoEntry,
+  PhoneSettings,
+  SnakeAIState,
+} from '../types';
 
 // ============================================================================
 // FEATURE 2: THE HAUNTED MIRROR
@@ -537,7 +545,7 @@ export class ChangingWallMessagesSystem {
   public update(
     dt: number,
     playerPos: THREE.Vector3,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     cameraForward: THREE.Vector3,
     zoneName: string
   ): void {
@@ -693,129 +701,44 @@ export class PsychCollectiblesSystem {
       return m;
     };
 
-    // --- 8 Collectible Flashlight Battery Cells across F1..F3 ---
-    const batBodyGeo = trackG(new THREE.CylinderGeometry(0.085, 0.085, 0.24, 12));
-    const batCapGeo = trackG(new THREE.CylinderGeometry(0.04, 0.04, 0.035, 10));
-    const batBodyMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xf59e0b,
-        emissive: new THREE.Color(0x92400e),
-        emissiveIntensity: 0.75,
-        roughness: 0.35,
-        metalness: 0.55,
-      })
-    );
-    const batDarkMat = trackM(
-      new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.4, metalness: 0.7 })
-    );
-
-    const batterySpecs: Array<{ id: string; floor: 1 | 2 | 3; zone: string; x: number; z: number }> = [
-      { id: 'bat_f1_admin', floor: 1, zone: 'Admin Wing', x: 8.5, z: 29.0 },
-      { id: 'bat_f1_west', floor: 1, zone: 'West Side Hall (1F)', x: -38.0, z: -4.0 },
-      { id: 'bat_f1_infirm', floor: 1, zone: "Nurse's Infirmary", x: 62.5, z: -7.5 },
-      { id: 'bat_f2_r201', floor: 2, zone: 'Classroom 201', x: -8.0, z: 30.0 },
-      { id: 'bat_f2_lib', floor: 2, zone: 'Main Library', x: 32.0, z: -32.0 },
-      { id: 'bat_f2_study', floor: 2, zone: 'Classroom 205', x: 27.5, z: 27.0 },
-      { id: 'bat_f3_comp', floor: 3, zone: 'Computer Lab 303', x: 8.0, z: 30.0 },
-      { id: 'bat_f3_sec', floor: 3, zone: 'Security Control Room', x: 63.0, z: -7.0 },
-    ];
-
-    for (const b of batterySpecs) {
-      const fy = (b.floor - 1) * FLOOR_HEIGHT;
-      const grp = new THREE.Group();
-      grp.position.set(b.x, fy + 0.85, b.z);
-      const cell = new THREE.Mesh(batBodyGeo, batBodyMat);
-      const top = new THREE.Mesh(batCapGeo, batDarkMat);
-      top.position.y = 0.135;
-      grp.add(cell, top);
-      this.root.add(grp);
-      this.batteries.push({
-        id: b.id,
-        floor: b.floor,
-        zone: b.zone,
-        position: new THREE.Vector3(b.x, fy + 0.85, b.z),
-        mesh: grp,
-        collected: false,
-      });
-    }
-
-    // --- Feature 7: Discoverable Old Mobile Phone in 1F Reception ---
-    const phoneGrp = new THREE.Group();
-    phoneGrp.position.set(-7.5, 0.92, 32.5);
-    const phoneCase = new THREE.Mesh(
-      trackG(new THREE.BoxGeometry(0.16, 0.03, 0.28)),
-      trackM(new THREE.MeshStandardMaterial({ color: 0x161920, roughness: 0.4, metalness: 0.6 }))
-    );
-    const phoneScreen = new THREE.Mesh(
-      trackG(new THREE.PlaneGeometry(0.12, 0.18)),
-      trackM(
-        new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-        })
-      )
-    );
-    phoneScreen.rotation.x = -Math.PI / 2;
-    phoneScreen.position.y = 0.017;
-    phoneGrp.add(phoneCase, phoneScreen);
-    this.root.add(phoneGrp);
+    // Player starts owning the Smartphone; batteries & medkits are housed inside physical Storage Cabinets & Drawers.
+    // Keep legacy phonePickup holder disabled & unmounted so zero floating items exist in the school.
+    const emptyPhoneGrp = new THREE.Group();
+    emptyPhoneGrp.visible = false;
     this.phonePickup = {
-      position: new THREE.Vector3(-7.5, 0.92, 32.5),
-      mesh: phoneGrp,
-      collected: false,
+      position: new THREE.Vector3(0, -999, 0),
+      mesh: emptyPhoneGrp,
+      collected: true,
     };
 
-    // --- Feature 10: 2 Cursed Obsidian-Crimson Relic Keys ---
-    const ckCoreGeo = trackG(new THREE.OctahedronGeometry(0.18, 0));
-    const ckHaloGeo = trackG(new THREE.TorusGeometry(0.28, 0.022, 8, 24));
-    const ckMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0x1b050a,
-        emissive: new THREE.Color(0xdc2626),
-        emissiveIntensity: 1.65,
-        roughness: 0.25,
-        metalness: 0.8,
-      })
-    );
-    const ckHaloMat = trackM(
-      new THREE.MeshBasicMaterial({
-        color: 0xef4444,
-        transparent: true,
-        opacity: 0.78,
-      })
-    );
-
+    // Cursed Relic Keys are stored physically inside Storage Cabinets (1F Room 103 & 3F Detention 307).
+    // Keep metadata entries unmounted & hidden here so HUD totalCursedKeys (2) and pickup callbacks remain preserved
+    // without spawning any mid-room stone pedestals or floating lights.
     const cursedSpecs: Array<{ id: string; label: string; floor: 1 | 2 | 3; zone: string; x: number; z: number }> = [
       {
         id: 'cursed_key_1',
         label: 'Cursed Key I · Crimson Sigil',
         floor: 1,
         zone: 'Classroom 103',
-        x: -28.0,
-        z: -1.65,
+        x: -32.2,
+        z: 1.78,
       },
       {
         id: 'cursed_key_2',
         label: 'Cursed Key II · Abyssal Relic',
         floor: 3,
         zone: 'Detention Classroom 307',
-        x: 28.0,
-        z: -0.5,
+        x: 24.0,
+        z: 4.08,
       },
     ];
 
     for (const ck of cursedSpecs) {
       const fy = (ck.floor - 1) * FLOOR_HEIGHT;
       const grp = new THREE.Group();
-      grp.position.set(ck.x, fy + 1.05, ck.z);
-      const core = new THREE.Mesh(ckCoreGeo, ckMat);
-      const halo = new THREE.Mesh(ckHaloGeo, ckHaloMat);
-      halo.rotation.x = Math.PI * 0.35;
-      grp.add(core, halo);
-      this.root.add(grp);
-
-      const light = new THREE.PointLight(0xdc2626, 2.8, 9.5, 1.6);
-      light.position.set(ck.x, fy + 1.35, ck.z);
-      this.root.add(light);
+      grp.visible = false;
+      const light = new THREE.PointLight(0xdc2626, 0, 9.0, 1.6);
+      light.position.set(ck.x, fy + 1.32, ck.z);
 
       this.cursedKeys.push({
         id: ck.id,
@@ -835,35 +758,17 @@ export class PsychCollectiblesSystem {
       b.collected = false;
       b.mesh.visible = true;
     }
-    this.phonePickup.collected = false;
-    this.phonePickup.mesh.visible = true;
+    this.phonePickup.collected = true;
+    this.phonePickup.mesh.visible = false;
     for (const ck of this.cursedKeys) {
       ck.collected = false;
-      ck.mesh.visible = true;
-      ck.light.intensity = 2.8;
+      ck.mesh.visible = false;
+      ck.light.intensity = 0;
     }
   }
 
-  public update(elapsed: number): void {
-    for (const b of this.batteries) {
-      if (!b.collected) {
-        b.mesh.rotation.y = elapsed * 1.4;
-        b.mesh.position.y = b.position.y + Math.sin(elapsed * 2.6 + b.position.x) * 0.05;
-      }
-    }
-    if (!this.phonePickup.collected) {
-      // Subtle screen pulse / vibration buzz visually
-      const buzz = Math.sin(elapsed * 26) * (Math.sin(elapsed * 1.3) > 0.7 ? 0.008 : 0);
-      this.phonePickup.mesh.position.x = this.phonePickup.position.x + buzz;
-    }
-    for (const ck of this.cursedKeys) {
-      if (!ck.collected) {
-        ck.mesh.rotation.y = elapsed * 1.9;
-        ck.mesh.rotation.z = Math.sin(elapsed * 1.4) * 0.25;
-        ck.mesh.position.y = ck.position.y + Math.sin(elapsed * 2.4) * 0.08;
-        ck.light.intensity = 2.4 + Math.sin(elapsed * 5.2) * 0.75;
-      }
-    }
+  public update(_elapsed: number): void {
+    // Cursed keys now reside physically inside locked/closed storage cabinets
   }
 
   public dispose(): void {
@@ -885,57 +790,184 @@ const UNKNOWN_THREATS = [
   'WHY DID YOU PICK THIS UP?',
 ];
 
+const PHONE_SETTINGS_KEY = 'snake_school_phone_settings_v1';
+
+const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
+  vibration: true,
+  soundEnabled: true,
+  brightness: 0.9,
+  nightFilter: true,
+  glitchEffects: true,
+};
+
+function loadPhoneSettings(): PhoneSettings {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(PHONE_SETTINGS_KEY) : null;
+    if (!raw) return { ...DEFAULT_PHONE_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<PhoneSettings>;
+    return {
+      vibration: parsed.vibration ?? DEFAULT_PHONE_SETTINGS.vibration,
+      soundEnabled: parsed.soundEnabled ?? DEFAULT_PHONE_SETTINGS.soundEnabled,
+      brightness:
+        typeof parsed.brightness === 'number'
+          ? Math.max(0.45, Math.min(1, parsed.brightness))
+          : DEFAULT_PHONE_SETTINGS.brightness,
+      nightFilter: parsed.nightFilter ?? DEFAULT_PHONE_SETTINGS.nightFilter,
+      glitchEffects: parsed.glitchEffects ?? DEFAULT_PHONE_SETTINGS.glitchEffects,
+    };
+  } catch {
+    return { ...DEFAULT_PHONE_SETTINGS };
+  }
+}
+
 export class MysteriousPhoneController {
-  public hasPhone = false;
+  public hasPhone = true;
   public phoneOpen = false;
   public phoneRinging = false;
+  public phoneVibrating = false;
+  public glitchIntensity = 0;
+  public activeApp: PhoneAppId = 'home';
   public messages: PhoneMessageEntry[] = [];
+  public photos: PhonePhotoEntry[] = [];
+  public settings: PhoneSettings = loadPhoneSettings();
   public latestToast: PhoneMessageEntry | null = null;
   public toastRemaining = 0;
 
-  private nextMessageAt = 16.0;
-  private nextRingAt = 48.0;
+  private nextMessageAt = 18.0;
+  private nextRingAt = 52.0;
   private ringStopAt = -1;
+  private vibrateStopAt = -1;
+  private nextProximityVibrateAt = 0;
+  private nextGlitchAt = 34.0;
   private msgCounter = 0;
+  private photoCounter = 0;
 
   public reset(): void {
-    this.hasPhone = false;
+    this.hasPhone = true;
     this.phoneOpen = false;
     this.phoneRinging = false;
-    this.messages = [];
+    this.phoneVibrating = false;
+    this.glitchIntensity = 0;
+    this.activeApp = 'home';
+    this.messages = [
+      {
+        id: 'sms_boot_1',
+        sender: 'BLACKWOOD ALERT',
+        body: 'Signal lost inside Blackwood Academy. Map, Camera, Flashlight & Notes remain active offline.',
+        timestampSec: 0,
+        kind: 'clue',
+        read: false,
+      },
+    ];
+    this.photos = [];
     this.latestToast = null;
     this.toastRemaining = 0;
-    this.nextMessageAt = 14.0;
-    this.nextRingAt = 44.0;
+    this.nextMessageAt = 18.0;
+    this.nextRingAt = 52.0;
     this.ringStopAt = -1;
-    this.msgCounter = 0;
+    this.vibrateStopAt = -1;
+    this.nextProximityVibrateAt = 4.0;
+    this.nextGlitchAt = 34.0;
+    this.msgCounter = 1;
+    this.photoCounter = 0;
   }
 
   public pickupPhone(elapsed: number, audio: HorrorAudio): void {
-    if (this.hasPhone) return;
     this.hasPhone = true;
-    this.pushMessage(
-      'UNKNOWN',
-      'DO NOT GO TO THE SECOND FLOOR.',
-      'warning',
-      elapsed,
-      audio
-    );
+    if (this.messages.length <= 1) {
+      this.pushMessage(
+        'UNKNOWN',
+        'DO NOT GO TO THE SECOND FLOOR.',
+        'warning',
+        elapsed,
+        audio
+      );
+    }
   }
 
-  public toggleOpen(): boolean {
-    if (!this.hasPhone) return false;
-    this.phoneOpen = !this.phoneOpen;
-    if (this.phoneOpen) {
-      this.phoneRinging = false;
+  public setActiveApp(app: PhoneAppId, audio?: HorrorAudio): void {
+    this.activeApp = app;
+    if (app === 'messages') {
       for (const m of this.messages) {
         m.read = true;
       }
     }
+    if (this.settings.soundEnabled) {
+      audio?.playPhoneTap();
+    }
+  }
+
+  public updateSettings(patch: Partial<PhoneSettings>): void {
+    this.settings = { ...this.settings, ...patch };
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(PHONE_SETTINGS_KEY, JSON.stringify(this.settings));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  public addCameraPhoto(entry: Omit<PhonePhotoEntry, 'id' | 'source'>): PhonePhotoEntry {
+    this.photoCounter++;
+    const item: PhonePhotoEntry = {
+      ...entry,
+      id: `photo_cam_${this.photoCounter}`,
+      source: 'camera',
+    };
+    this.photos.unshift(item);
+    if (this.photos.length > 24) this.photos.length = 24;
+    return item;
+  }
+
+  public addDiscoveredPhoto(photo: {
+    id: string;
+    title: string;
+    caption: string;
+    floor: FloorId;
+    zone: string;
+    timestampSec: number;
+  }): PhonePhotoEntry {
+    const existing = this.photos.find((p) => p.id === photo.id);
+    if (existing) return existing;
+    const item: PhonePhotoEntry = {
+      id: photo.id,
+      title: photo.title,
+      caption: photo.caption,
+      dataUrl: null,
+      timestampSec: Math.floor(photo.timestampSec),
+      floor: photo.floor,
+      zone: photo.zone,
+      source: 'discovered',
+      clueAnalysis: 'Recovered physical evidence photograph.',
+    };
+    this.photos.unshift(item);
+    return item;
+  }
+
+  public toggleOpen(audio?: HorrorAudio): boolean {
+    if (!this.hasPhone) return false;
+    this.phoneOpen = !this.phoneOpen;
+    if (this.phoneOpen) {
+      this.phoneRinging = false;
+      if (this.activeApp === 'messages') {
+        for (const m of this.messages) {
+          m.read = true;
+        }
+      }
+      if (this.settings.soundEnabled) {
+        audio?.playPhoneOpen();
+      }
+    } else if (this.settings.soundEnabled) {
+      audio?.playPhoneClose();
+    }
     return this.phoneOpen;
   }
 
-  public close(): void {
+  public close(audio?: HorrorAudio): void {
+    if (this.phoneOpen && this.settings.soundEnabled) {
+      audio?.playPhoneClose();
+    }
     this.phoneOpen = false;
   }
 
@@ -961,24 +993,35 @@ export class MysteriousPhoneController {
       body,
       timestampSec: Math.floor(elapsed),
       kind,
-      read: this.phoneOpen,
+      read: this.phoneOpen && this.activeApp === 'messages',
     };
     this.messages.unshift(entry);
-    if (this.messages.length > 24) this.messages.length = 24;
+    if (this.messages.length > 28) this.messages.length = 28;
     this.latestToast = entry;
     this.toastRemaining = 5.4;
-    audio?.playPhoneNotification();
+    if (this.settings.soundEnabled) {
+      audio?.playPhoneNotification();
+    }
     return entry;
+  }
+
+  public triggerGlitchPulse(intensity = 0.72, audio?: HorrorAudio): void {
+    if (!this.settings.glitchEffects) return;
+    this.glitchIntensity = Math.max(this.glitchIntensity, intensity);
+    if (this.settings.soundEnabled) {
+      audio?.playPhoneGlitch();
+    }
   }
 
   public update(
     dt: number,
     elapsed: number,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     snakePos: THREE.Vector3,
     snakeState: SnakeAIState,
     keycardsCollected: number,
-    audio: HorrorAudio
+    audio: HorrorAudio,
+    snakeProximity = 0
   ): void {
     if (this.toastRemaining > 0) {
       this.toastRemaining = Math.max(0, this.toastRemaining - dt);
@@ -987,20 +1030,55 @@ export class MysteriousPhoneController {
       }
     }
 
+    if (this.glitchIntensity > 0) {
+      this.glitchIntensity = Math.max(0, this.glitchIntensity - dt * 1.85);
+    }
+
+    if (this.phoneVibrating && elapsed >= this.vibrateStopAt) {
+      this.phoneVibrating = false;
+    }
+
     if (!this.hasPhone) return;
+
+    // Proximity vibration when serpent closes in
+    if (
+      this.settings.vibration &&
+      snakeProximity >= 0.62 &&
+      elapsed >= this.nextProximityVibrateAt
+    ) {
+      this.nextProximityVibrateAt = elapsed + (snakeProximity > 0.82 ? 3.8 : 6.2);
+      this.phoneVibrating = true;
+      this.vibrateStopAt = elapsed + 0.45;
+      if (this.settings.soundEnabled) {
+        audio.playPhoneVibratePulse();
+      }
+    }
+
+    // Occasional brief glitch distortion (never blocks screen)
+    if (
+      this.settings.glitchEffects &&
+      elapsed >= this.nextGlitchAt &&
+      (snakeProximity > 0.48 || this.phoneOpen)
+    ) {
+      this.nextGlitchAt = elapsed + 28 + Math.random() * 26;
+      this.triggerGlitchPulse(0.65, audio);
+    }
 
     if (this.phoneRinging && elapsed >= this.ringStopAt) {
       this.phoneRinging = false;
     }
 
     if (!this.phoneRinging && elapsed >= this.nextRingAt) {
-      this.nextRingAt = elapsed + 52 + Math.random() * 35;
+      this.nextRingAt = elapsed + 54 + Math.random() * 36;
       this.phoneRinging = true;
-      this.ringStopAt = elapsed + 3.5;
-      audio.playPhoneRing();
+      this.ringStopAt = elapsed + 3.8;
+      if (this.settings.soundEnabled) {
+        audio.playPhoneRing();
+        audio.playPhoneBreathingCall();
+      }
       this.pushMessage(
         'NO CALLER ID',
-        '(Missed Call · Breathing detected on the line)',
+        '(Incoming Call · Heavy breathing echoed on the line)',
         'threat',
         elapsed
       );
@@ -1008,15 +1086,17 @@ export class MysteriousPhoneController {
     }
 
     if (elapsed >= this.nextMessageAt) {
-      this.nextMessageAt = elapsed + 22 + Math.random() * 18;
-      const snakeFloor: 1 | 2 | 3 =
-        snakePos.y >= 7.5 ? 3 : snakePos.y >= 2.5 ? 2 : 1;
+      this.nextMessageAt = elapsed + 24 + Math.random() * 18;
+      const snakeFloor: FloorId =
+        snakePos.y < -2.2 ? 0 : snakePos.y >= 7.5 ? 3 : snakePos.y >= 2.5 ? 2 : 1;
 
       if (snakeState === 'chase' || snakeFloor === playerFloor) {
         this.pushMessage(
           'UNKNOWN',
           snakeState === 'chase'
             ? 'IT IS ON YOUR TRAIL — DO NOT STOP RUNNING!'
+            : snakeFloor === 0
+            ? 'SOMETHING IS SLITHERING IN THE BASEMENT.'
             : `IT IS ON FLOOR ${snakeFloor} WITH YOU.`,
           'predictive',
           elapsed,
@@ -1025,7 +1105,7 @@ export class MysteriousPhoneController {
       } else if (keycardsCollected === 0 && Math.random() < 0.35) {
         this.pushMessage(
           'BLACKWOOD SECURITY',
-          'Keycard I is inside the 1F Grand Gymnasium. Watch the decoy cards.',
+          'Keycard I is inside the 1F Grand Gymnasium. Check storage cabinets for batteries.',
           'clue',
           elapsed,
           audio

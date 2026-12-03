@@ -1,0 +1,34 @@
+appId: com.snaketheschool.game
+productName: Snake The School
+copyright: Copyright © 2026 Snake The School
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.png
+  - build/icon.ico
+  - package.json
+  - "!node_modules/**/*"
+npmRebuild: false
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Snake-The-School-${version}-win-${arch}-${target}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Snake The School
+portable:
+  artifactName: Snake-The-School-${version}-win-${arch}-Portable.${ext}

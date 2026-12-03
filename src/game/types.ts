@@ -4,6 +4,84 @@ export type GamePhase = 'loading' | 'title' | 'playing' | 'paused' | 'swallowed'
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
+export type DifficultyMode = 'hard' | 'nightmare';
+
+/** 0 = Secret Basement (B), 1 = 1F, 2 = 2F, 3 = 3F */
+export type FloorId = 0 | 1 | 2 | 3;
+
+export type InjurySeverity = 'none' | 'minor' | 'moderate' | 'severe';
+
+export interface InjuryState {
+  health: number; // 0..100
+  maxHealth: number;
+  severity: InjurySeverity;
+  speedScale: number; // Always >= 0.70 so player is never immobilized
+  limpIntensity: number; // 0..1 camera/bob sway factor
+  medkitsCarried: number;
+  maxMedkits: number;
+  lastHitAt: number;
+}
+
+export type LoreCategory = 'basement' | 'library' | 'lab' | 'security' | 'classroom';
+
+export interface LoreDocumentEntry {
+  id: string;
+  floor: FloorId;
+  locationLabel: string;
+  locationLabelAr?: string;
+  title: string;
+  titleAr?: string;
+  category: LoreCategory;
+  body: string;
+  bodyAr?: string;
+  codeClue?: string;
+  codeClueAr?: string;
+  collected: boolean;
+}
+
+export type DocumentSourceKind = 'clue_note' | 'lore_doc' | 'drawer_doc' | 'cabinet_doc';
+
+export interface ReadableDocument {
+  id: string;
+  sourceKind: DocumentSourceKind;
+  floor: FloorId;
+  locationLabel: string;
+  locationLabelAr: string;
+  title: string;
+  titleAr: string;
+  author?: string;
+  authorAr?: string;
+  dateLabel?: string;
+  stamp?: string;
+  bodyEn: string;
+  bodyAr: string;
+  clueHighlightEn?: string;
+  clueHighlightAr?: string;
+  isDisturbing?: boolean;
+  collected: boolean;
+}
+
+export interface CctvCameraSpec {
+  id: string;
+  label: string;
+  floor: FloorId;
+  pos: [number, number, number];
+  lookAt: [number, number, number];
+  fov: number;
+  snakeVisible?: boolean;
+  interference?: number;
+}
+
+export interface SurveillanceHudState {
+  open: boolean;
+  activeCamId: string;
+  cams: CctvCameraSpec[];
+  decoyCooldownSec: number;
+  doorOverrideActive: boolean;
+  lightsBoostSec: number;
+  snakeDetectedCamId: string | null;
+}
+
 export type SnakeAIState =
   | 'search'
   | 'investigate'
@@ -41,7 +119,7 @@ export interface NavNode {
   x: number;
   y: number;
   z: number;
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   zone: string;
   neighbors: string[];
   /** Search priority in nearby rooms */
@@ -66,6 +144,11 @@ export interface DoorInteractable {
   autoCloseAt?: number;
   neverLock?: boolean;
   lastPassedAt?: number;
+  /** Optional puzzle gate (e.g., Secret Library bookcase / Lab containment / Basement vault) */
+  lockedByPuzzleId?: string;
+  isSlidingSecretDoor?: boolean;
+  slideClosedPos?: THREE.Vector3;
+  slideOpenPos?: THREE.Vector3;
 }
 
 export interface LockerInteractable {
@@ -93,7 +176,7 @@ export interface HideSpotInteractable {
   id: string;
   label: string;
   kind: 'desk' | 'alcove';
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   center: THREE.Vector3;
   hidePos: THREE.Vector3;
   exitPos: THREE.Vector3;
@@ -115,7 +198,7 @@ export interface KeycardInteractable {
 export interface FakeKeycardInteractable {
   id: string;
   label: string;
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   zone: string;
   mesh: THREE.Group;
   position: THREE.Vector3;
@@ -126,10 +209,13 @@ export type PuzzleSymbolId = 'serpent' | 'eye' | 'moon' | 'skull' | 'crown';
 
 export interface ClueEntry {
   id: string;
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   locationLabel: string;
+  locationLabelAr?: string;
   title: string;
+  titleAr?: string;
   body: string;
+  bodyAr?: string;
   targetPuzzleId: string;
 }
 
@@ -137,7 +223,7 @@ export interface ActivePuzzleState {
   id: string;
   title: string;
   subtitle: string;
-  kind: 'keypad' | 'symbol_lock';
+  kind: 'keypad' | 'symbol_lock' | 'lab_sequence';
   expectedLength: number;
   solved: boolean;
   errorMsg?: string | null;
@@ -164,6 +250,54 @@ export interface PhoneMessageEntry {
   read: boolean;
 }
 
+export type PhoneAppId =
+  | 'home'
+  | 'messages'
+  | 'notes'
+  | 'camera'
+  | 'flashlight'
+  | 'map'
+  | 'gallery'
+  | 'vitals'
+  | 'settings';
+
+export interface PhonePhotoEntry {
+  id: string;
+  title: string;
+  caption: string;
+  dataUrl: string | null;
+  timestampSec: number;
+  floor: FloorId;
+  zone: string;
+  source: 'camera' | 'discovered';
+  clueAnalysis?: string | null;
+  detectedTargetId?: string | null;
+}
+
+export interface PhoneSettings {
+  vibration: boolean;
+  soundEnabled: boolean;
+  brightness: number;
+  nightFilter: boolean;
+  glitchEffects: boolean;
+}
+
+export type CabinetItemKind =
+  | 'battery'
+  | 'medkit'
+  | 'blood_container'
+  | 'healing_supply'
+  | 'document'
+  | 'clue_slip'
+  | 'puzzle_item'
+  | 'cursed_key'
+  | 'harmless_prop';
+
+export interface StorageCabinetSaveState {
+  openedIds: string[];
+  collectedItemIds: string[];
+}
+
 export type HidingPhase = 'none' | 'entering' | 'hidden' | 'exiting';
 export type InteractActionKind =
   | 'none'
@@ -174,6 +308,13 @@ export type InteractActionKind =
   | 'phone'
   | 'clue_note'
   | 'puzzle_terminal'
+  | 'medkit'
+  | 'cctv_console'
+  | 'lore_doc'
+  | 'lab_device'
+  | 'secret_bookcase'
+  | 'basement_door'
+  | 'endless_clue'
   | 'hide'
   | 'hide_spot'
   | 'exit_locker'
@@ -181,7 +322,13 @@ export type InteractActionKind =
   | 'door_locked'
   | 'exit_locked'
   | 'elevator_call'
-  | 'elevator_panel';
+  | 'elevator_panel'
+  | 'drawer_open'
+  | 'drawer_close'
+  | 'drawer_loot'
+  | 'cabinet_open'
+  | 'cabinet_close'
+  | 'cabinet_item';
 
 export type ElevatorPhase = 'idle' | 'closing' | 'moving' | 'opening';
 
@@ -204,7 +351,7 @@ export type CaptureCinematicPhase =
   | 'phase5_ending';
 
 export interface ProtectedKeyRoom {
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   roomNodeId: string;
   minX: number;
   maxX: number;
@@ -219,7 +366,8 @@ export interface HudSnapshot {
   loadingProgress: number;
   loadingStage: string;
   isEntering: boolean;
-  floor: 1 | 2 | 3;
+  difficultyMode: DifficultyMode;
+  floor: FloorId;
   zoneName: string;
   flashlightOn: boolean;
   isSprinting: boolean;
@@ -278,9 +426,35 @@ export interface HudSnapshot {
   silentHuntActive?: boolean;
   mirrorGlitchIntensity?: number;
   deathVariant?: CaptureDeathVariant | null;
+  killedBy?: 'serpent' | 'stalker';
+  /** Hard Mode & 13-Feature Expansion fields */
+  injury?: InjuryState;
+  loreDocuments?: LoreDocumentEntry[];
+  totalLoreDocuments?: number;
+  surpriseAttackFlash?: number;
+  endlessCorridorActive?: boolean;
+  surveillance?: SurveillanceHudState;
+  /** Interactive Bilingual Documents & Searchable Drawers */
+  activeDocument?: ReadableDocument | null;
+  drawerDocs?: ReadableDocument[];
+  totalDrawerDocs?: number;
+  drawersSearched?: number;
+  totalDrawers?: number;
+  /** Realistic Storage Cabinets & Always-Owned 7-App Smartphone */
+  cabinetDocs?: ReadableDocument[];
+  cabinetItemsCollected?: number;
+  cabinetsOpened?: number;
+  totalCabinets?: number;
+  phoneActiveApp?: PhoneAppId;
+  phonePhotos?: PhonePhotoEntry[];
+  phoneSettings?: PhoneSettings;
+  phoneVibrating?: boolean;
+  phoneGlitchIntensity?: number;
+  discoveredZones?: string[];
 }
 
 export const FLOOR_HEIGHT = 5.0; // 4.6m clear ceiling + 0.4m slab
+export const BASEMENT_Y = -5.0;
 export const PLAYER_STAND_EYE = 1.65;
 export const PLAYER_CROUCH_EYE = 0.95;
 export const PLAYER_RADIUS = 0.42;

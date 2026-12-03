@@ -1,16 +1,25 @@
 {
-  "name": "react-example",
+  "name": "snake-the-school",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "First-person 3D survival horror inside a massive three-story school hunted by an intelligent giant serpent.",
+  "author": "Snake The School",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist server.js release",
+    "lint": "tsc --noEmit",
+    "build:icons": "node scripts/generate-icons.mjs",
+    "android:prepare": "npm run build:icons && npm run build && node scripts/prepare-android.mjs",
+    "desktop:exe": "npm run build:icons && npm run build && npx electron-builder --win nsis portable --x64 --publish never"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/three": "^0.187.0",

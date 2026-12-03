@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
 import { ELEVATOR_SHAFT } from '../school/elevatorSystem';
 import { BuiltSchool } from '../school/schoolBuilder';
-import { AABBCollider, FLOOR_HEIGHT, SnakeAIState } from '../types';
+import { AABBCollider, FLOOR_HEIGHT, FloorId, SnakeAIState } from '../types';
 import { ShadowWatcher } from './ShadowWatcher';
 
 export type HorrorEventKind =
@@ -31,7 +31,7 @@ export type HorrorEventKind =
 export interface HorrorDirectorContext {
   playerPos: THREE.Vector3;
   playerYaw: number;
-  playerFloor: 1 | 2 | 3;
+  playerFloor: FloorId;
   playerEyePos?: THREE.Vector3;
   cameraForward?: THREE.Vector3;
   shadowWatcher?: ShadowWatcher;
@@ -1520,7 +1520,8 @@ export class HorrorDirector {
     }
     const x = THREE.MathUtils.clamp(playerPos.x + Math.sin(ang) * r, -64, 64);
     const z = THREE.MathUtils.clamp(playerPos.z + Math.cos(ang) * r, -42, 42);
-    const y = THREE.MathUtils.clamp(playerPos.y + yOffset, 0.2, 13.8);
+    const minYClamp = playerPos.y < -2.2 ? -4.8 : 0.2;
+    const y = THREE.MathUtils.clamp(playerPos.y + yOffset, minYClamp, 13.8);
     return _eventTarget.set(x, y, z);
   }
 
@@ -1656,8 +1657,8 @@ export class HorrorDirector {
 
       // One-time chilling echoing human shriek per run
       case 'distant_scream': {
-        const otherFloor: 1 | 2 | 3 =
-          playerFloor === 1 ? 2 : playerFloor === 3 ? 2 : Math.random() < 0.5 ? 1 : 3;
+        const otherFloor: FloorId =
+          playerFloor === 0 ? 1 : playerFloor === 1 ? 2 : playerFloor === 3 ? 2 : Math.random() < 0.5 ? 1 : 3;
         const yOff = (otherFloor - playerFloor) * FLOOR_HEIGHT + 1.4;
         const pos = this.pickOffsetSpot(playerPos, 18, 38, yOff);
         audio.playDistantScream(pos, 'unique_shriek');
@@ -1708,8 +1709,8 @@ export class HorrorDirector {
       }
 
       case 'other_floor_footsteps': {
-        const otherFloor: 1 | 2 | 3 =
-          playerFloor === 1 ? 2 : playerFloor === 3 ? 2 : Math.random() < 0.5 ? 1 : 3;
+        const otherFloor: FloorId =
+          playerFloor === 0 ? 1 : playerFloor === 1 ? 2 : playerFloor === 3 ? 2 : Math.random() < 0.5 ? 1 : 3;
         const yOff = (otherFloor - playerFloor) * FLOOR_HEIGHT + 0.3;
         const pos = this.pickOffsetSpot(playerPos, 10, 24, yOff);
         audio.playDistantFootsteps(pos, 5 + Math.floor(Math.random() * 3));

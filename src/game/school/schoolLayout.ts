@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
   AABBCollider,
+  BASEMENT_Y,
   FLOOR_HEIGHT,
+  FloorId,
   NavNode,
   StairRamp,
 } from '../types';
@@ -11,7 +13,7 @@ export interface WallSegmentSpec {
   z1: number;
   x2: number;
   z2: number;
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   height?: number;
   thickness?: number;
   hasDoorway?: boolean;
@@ -40,6 +42,8 @@ export interface DoorSpawnSpec {
   width: number;
   startsOpen?: boolean;
   isExitDoor?: boolean;
+  lockedByPuzzleId?: string;
+  isSlidingSecretDoor?: boolean;
 }
 
 export interface LockerSpawnSpec {
@@ -63,7 +67,7 @@ export interface KeycardSpawnSpec {
 }
 
 export interface RoomZone {
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   name: string;
   minX: number;
   maxX: number;
@@ -92,10 +96,17 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
   const colliders: AABBCollider[] = [];
 
   // ---------------------------------------------------------------------------
-  // 1. MASSIVE 3-STORY SCHOOL SLABS & CEILINGS (140m x 100m, X:-70..70, Z:-50..50)
+  // 1. MASSIVE 3-STORY SCHOOL SLABS & CEILINGS + SECRET BASEMENT (y = -5.0)
   // ---------------------------------------------------------------------------
-  // Floor 1 (y = 0)
-  slabs.push({ minX: -70, maxX: 70, minZ: -50, maxZ: 50, y: 0, thickness: 0.4, material: 'terrazzo' });
+  // Floor 1 (y = 0) split cleanly around the Secret Basement Stairwell Pit X[-68.2..-64.8], Z[-13.6..-3.6]
+  slabs.push({ minX: -70, maxX: -68.2, minZ: -50, maxZ: 50, y: 0, thickness: 0.4, material: 'terrazzo' });
+  slabs.push({ minX: -64.8, maxX: 70, minZ: -50, maxZ: 50, y: 0, thickness: 0.4, material: 'terrazzo' });
+  slabs.push({ minX: -68.2, maxX: -64.8, minZ: -50, maxZ: -13.6, y: 0, thickness: 0.4, material: 'terrazzo' });
+  slabs.push({ minX: -68.2, maxX: -64.8, minZ: -3.6, maxZ: 50, y: 0, thickness: 0.4, material: 'terrazzo' });
+
+  // Secret Basement Floor Slab (y = -5.0, beneath West/Boiler Wing X:-69..-17, Z:-34..18)
+  slabs.push({ minX: -69, maxX: -17, minZ: -34, maxZ: 18, y: BASEMENT_Y, thickness: 0.4, material: 'concrete' });
+
   // Gym Hardwood Overlay on Floor 1 North-West Core
   slabs.push({ minX: -49.6, maxX: -21.2, minZ: -49.6, maxZ: -20.8, y: 0.02, thickness: 0.04, material: 'gym' });
   // Indoor Courtyard Stone Pavers (North Center)
@@ -223,6 +234,17 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     bottomY: 5.0,
     topY: 10.0,
   });
+  // Secret Basement Staircase (1F Boiler Room -> Sub-Level B at y = -5.0)
+  stairs.push({
+    id: 'stair_basement',
+    minX: -68.2,
+    maxX: -64.8,
+    minZ: -13.6,
+    maxZ: -3.6,
+    axis: 'z+',
+    bottomY: BASEMENT_Y,
+    topY: 0,
+  });
 
   // ---------------------------------------------------------------------------
   // 3. WALLS & DOORWAYS ACROSS ALL 3 FLOORS
@@ -251,23 +273,26 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     id: string,
     label: string,
     x: number,
-    floor: 1 | 2 | 3,
+    floor: FloorId,
     z: number,
     rotY: number,
     width = 2.4,
     startsOpen = false,
-    isExitDoor = false
+    isExitDoor = false,
+    extra?: { lockedByPuzzleId?: string; isSlidingSecretDoor?: boolean }
   ) => {
     doors.push({
       id,
       label,
       x,
-      y: (floor - 1) * FLOOR_HEIGHT,
+      y: floor === 0 ? BASEMENT_Y : (floor - 1) * FLOOR_HEIGHT,
       z,
       rotY,
       width,
       startsOpen,
       isExitDoor,
+      lockedByPuzzleId: extra?.lockedByPuzzleId,
+      isSlidingSecretDoor: extra?.isSlidingSecretDoor,
     });
   };
 
@@ -391,11 +416,33 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     walls.push({ x1: -70, z1: 33.0, x2: -62.5, z2: 33.0, floor });
     walls.push({ x1: -57.5, z1: 33.0, x2: -50, z2: 33.0, floor });
     walls.push({ x1: -70, z1: 37.5, x2: -60, z2: 37.5, floor, hasDoorway: true, doorWidth: 2.2 });
-    addDoor(`door_fsw_sw_f${floor}`, floor === 1 ? 'Maintenance Bay' : floor === 2 ? 'Specimen Vault' : 'Decon Chamber', -65.0, floor, 37.5, 0, 2.2);
+    addDoor(
+      `door_fsw_sw_f${floor}`,
+      floor === 1 ? 'Maintenance Bay' : floor === 2 ? 'Specimen Containment Vault' : 'Decon Chamber',
+      -65.0,
+      floor,
+      37.5,
+      0,
+      2.2,
+      false,
+      false,
+      floor === 2 ? { lockedByPuzzleId: 'puzzle_lab_2f' } : undefined
+    );
     walls.push({ x1: -60, z1: 37.5, x2: -50, z2: 37.5, floor, hasDoorway: true, doorWidth: 2.2 });
     addDoor(`door_fsw_se_f${floor}`, floor === 1 ? 'Tools Closet' : floor === 2 ? 'Bio Cold Room' : 'Breaker Bay', -55.0, floor, 37.5, 0, 2.2);
     walls.push({ x1: -60, z1: 37.5, x2: -60, z2: 50, floor, hasDoorway: true, doorWidth: 2.2 });
-    addDoor(`door_fsw_div_f${floor}`, 'West Wing Inner Pass', -60, floor, 43.75, Math.PI / 2, 2.2);
+    addDoor(
+      `door_fsw_div_f${floor}`,
+      floor === 2 ? 'Containment Vault Seal' : 'West Wing Inner Pass',
+      -60,
+      floor,
+      43.75,
+      Math.PI / 2,
+      2.2,
+      false,
+      false,
+      floor === 2 ? { lockedByPuzzleId: 'puzzle_lab_2f' } : undefined
+    );
 
     // --- NORTH WING CORRIDOR WALLS (Z = -20.5) ---
     // Far North-West Wing (X: -70 .. -50) -> Subdivided into T-corridor + 4 prep/storage rooms
@@ -456,9 +503,31 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     walls.push({ x1: 50, z1: -37.5, x2: 60, z2: -37.5, floor, hasDoorway: true, doorWidth: 2.2 });
     addDoor(`door_fne_nw_f${floor}`, floor === 1 ? 'Kitchen Prep Room' : floor === 2 ? 'Rare Folios' : 'Evidence Vault', 55.0, floor, -37.5, 0, 2.2);
     walls.push({ x1: 60, z1: -37.5, x2: 70, z2: -37.5, floor, hasDoorway: true, doorWidth: 2.2 });
-    addDoor(`door_fne_ne_f${floor}`, floor === 1 ? 'Walk-In Cold Storage' : floor === 2 ? 'Restricted Stacks' : "Dean's Safe Room", 65.0, floor, -37.5, 0, 2.2);
+    addDoor(
+      `door_fne_ne_f${floor}`,
+      floor === 1 ? 'Walk-In Cold Storage' : floor === 2 ? 'Secret Bookcase Door' : "Dean's Safe Room",
+      65.0,
+      floor,
+      -37.5,
+      0,
+      2.2,
+      false,
+      false,
+      floor === 2 ? { lockedByPuzzleId: 'puzzle_library_2f', isSlidingSecretDoor: true } : undefined
+    );
     walls.push({ x1: 60, z1: -50, x2: 60, z2: -37.5, floor, hasDoorway: true, doorWidth: 2.2 });
-    addDoor(`door_fne_div_f${floor}`, 'North Pantry Pass', 60, floor, -43.75, Math.PI / 2, 2.2);
+    addDoor(
+      `door_fne_div_f${floor}`,
+      floor === 2 ? 'Secret Archive Seal' : 'North Pantry Pass',
+      60,
+      floor,
+      -43.75,
+      Math.PI / 2,
+      2.2,
+      false,
+      false,
+      floor === 2 ? { lockedByPuzzleId: 'puzzle_library_2f' } : undefined
+    );
 
     // --- CROSS-CORRIDOR INNER WALLS (X = -21 and X = +21) ---
     walls.push({
@@ -642,6 +711,37 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
   addDoor('door_main_exit', 'Main School Exit (Requires 3 Keycards)', 0, 1, 50, 0, 3.6, false, true);
 
   // ---------------------------------------------------------------------------
+  // 3B. SECRET BASEMENT ARCHITECTURE (Floor 0, y = -5.0, X:-69..-17, Z:-34..18)
+  // ---------------------------------------------------------------------------
+  walls.push({ x1: -69, z1: -34, x2: -69, z2: 18, floor: 0 });
+  walls.push({ x1: -17, z1: -34, x2: -17, z2: 18, floor: 0 });
+  walls.push({ x1: -69, z1: -34, x2: -17, z2: -34, floor: 0 });
+  walls.push({ x1: -69, z1: 18, x2: -17, z2: 18, floor: 0 });
+  // Basement stairwell cheek walls framing descent from 1F Boiler Room
+  walls.push({ x1: -64.8, z1: -13.6, x2: -64.8, z2: -3.6, floor: 0 });
+  walls.push({ x1: -68.2, z1: -13.6, x2: -68.2, z2: -3.6, floor: 0 });
+
+  // Sub-Level Interior Partitions & Loopable Corridors
+  walls.push({ x1: -54, z1: -34, x2: -54, z2: -1.8, floor: 0, hasDoorway: true, doorWidth: 2.6 });
+  addDoor('door_b_boiler', 'Sub-Level Boiler Door', -54, 0, -21, Math.PI / 2, 2.6);
+  walls.push({ x1: -54, z1: -1.8, x2: -54, z2: 18, floor: 0, hasDoorway: true, doorWidth: 2.6 });
+  addDoor('door_b_util', 'Flooded Utility Door', -54, 0, 5, Math.PI / 2, 2.6);
+  walls.push({ x1: -69, z1: -1.8, x2: -54, z2: -1.8, floor: 0, hasDoorway: true, doorWidth: 2.4 });
+  addDoor('door_b_sump', 'Maintenance Sump Door', -61.5, 0, -1.8, 0, 2.4);
+
+  walls.push({ x1: -54, z1: -4, x2: -36, z2: -4, floor: 0, hasDoorway: true, doorWidth: 2.4 });
+  addDoor('door_b_gen', 'Generator Hall Door', -45, 0, -4, 0, 2.4);
+  walls.push({ x1: -36, z1: -4, x2: -17, z2: -4, floor: 0 });
+
+  // Sealed Origin Vault (X:-36..-17, Z:-34..-4) — unlocked via multi-clue Basement Vault puzzle
+  walls.push({ x1: -36, z1: -34, x2: -36, z2: -4, floor: 0, hasDoorway: true, doorWidth: 2.6 });
+  addDoor('door_basement_vault', 'Sealed Origin Vault Door', -36, 0, -19, Math.PI / 2, 2.6, false, false, {
+    lockedByPuzzleId: 'puzzle_basement_vault',
+  });
+  walls.push({ x1: -36, z1: -4, x2: -36, z2: 18, floor: 0, hasDoorway: true, doorWidth: 2.4 });
+  addDoor('door_b_pump', 'Pump Control Door', -36, 0, 7, Math.PI / 2, 2.4);
+
+  // ---------------------------------------------------------------------------
   // 4. LARGE HIDING LOCKERS (Wall-flush across all 3 floors & expanded wings)
   // ---------------------------------------------------------------------------
   const lockersSpec: LockerSpawnSpec[] = [
@@ -666,6 +766,9 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     { id: 'locker_f3_e1', label: 'Archive Cabinet', x: 49.25, y: 10, z: -42.0, rotY: -Math.PI / 2 },
     { id: 'locker_f3_ow', label: '3F West Hall Locker', x: -55.25, y: 10, z: -12.0, rotY: Math.PI / 2 },
     { id: 'locker_f3_sec', label: 'Security Vault Locker', x: 69.25, y: 10, z: -2.0, rotY: -Math.PI / 2 },
+    // Secret Basement (Floor 0, y = -5)
+    { id: 'locker_b_boiler', label: 'Basement Boiler Cabinet', x: -68.25, y: BASEMENT_Y, z: -28.0, rotY: Math.PI / 2 },
+    { id: 'locker_b_util', label: 'Utility Conduit Locker', x: -45.0, y: BASEMENT_Y, z: 17.25, rotY: Math.PI },
   ];
   lockers.push(...lockersSpec);
 
@@ -832,6 +935,14 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     { floor: 3, name: 'Lecture Wing Corridor (3F)', minX: 21, maxX: 50, minZ: 20.5, maxZ: 50 },
     { floor: 3, name: 'Electrical & HVAC (3F)', minX: 50, maxX: 70, minZ: 20.5, maxZ: 37.5 },
     { floor: 3, name: 'Roof Utility Storage', minX: 50, maxX: 70, minZ: 37.5, maxZ: 50 },
+
+    // Secret Basement (Floor 0)
+    { floor: 0, name: 'Sub-Level Boiler Tunnel (B)', minX: -69, maxX: -54, minZ: -34, maxZ: -1.8 },
+    { floor: 0, name: 'Maintenance Sump (B)', minX: -69, maxX: -54, minZ: -1.8, maxZ: 18 },
+    { floor: 0, name: 'Old Generator Room (B)', minX: -54, maxX: -36, minZ: -34, maxZ: -4 },
+    { floor: 0, name: 'Flooded Utility Hall (B)', minX: -54, maxX: -36, minZ: -4, maxZ: 18 },
+    { floor: 0, name: 'Sealed Origin Vault (B)', minX: -36, maxX: -17, minZ: -34, maxZ: -4 },
+    { floor: 0, name: 'Pump Control Room (B)', minX: -36, maxX: -17, minZ: -4, maxZ: 18 },
   ];
 
   // ---------------------------------------------------------------------------
@@ -843,7 +954,7 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
     x: number,
     y: number,
     z: number,
-    floor: 1 | 2 | 3,
+    floor: FloorId,
     zone: string,
     isRoom = false
   ) => {
@@ -1070,7 +1181,8 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
   addNode('f1_court', 0, 0, -24.2, 1, 'Indoor Courtyard', true);
   addNode('f1_court_w', -9.5, 0, -29.5, 1, 'Indoor Courtyard', true);
   addNode('f1_court_e', 9.5, 0, -29.5, 1, 'Indoor Courtyard', true);
-  addNode('f1_boiler', -63, 0, -7.25, 1, 'Boiler Storage', true);
+  addNode('f1_boiler', -60.5, 0, -7.25, 1, 'Boiler Storage', true);
+  addNode('f1_b_stair_top', -66.5, 0, -2.5, 1, 'Basement Stairwell Top');
   addNode('f1_r101', -63, 0, 7.25, 1, 'Classroom 101', true);
   addNode('f1_infirm', 63, 0, -7.25, 1, "Nurse's Infirmary", true);
   addNode('f1_r102', 63, 0, 7.25, 1, 'Classroom 102', true);
@@ -1473,13 +1585,32 @@ export function buildSchoolBlueprint(): SchoolBlueprint {
   link('f2_e_stair_top1', 'f2_e_landing');
   link('f2_e_stair_bot2', 'f2_e_landing');
 
-  // --- Inter-Floor Stair Connections (Snake climbs stairs naturally across all 3 floors!) ---
+  // --- Inter-Floor Stair Connections (Snake climbs stairs naturally across all 3 floors & Basement!) ---
   link('f1_atr_stair_bot', 'f2_atr_stair_top1');
   link('f2_atr_stair_bot2', 'f3_atr_stair_top');
   link('f1_w_stair_bot', 'f2_w_stair_top1');
   link('f2_w_stair_bot2', 'f3_w_stair_top');
   link('f1_e_stair_bot', 'f2_e_stair_top1');
   link('f2_e_stair_bot2', 'f3_e_stair_top');
+
+  // --- Secret Basement (Floor 0, y = -5.0) NavGraph ---
+  addNode('f0_stair_bot', -66.5, BASEMENT_Y, -15.5, 0, 'Sub-Level Stair Foot');
+  addNode('f0_boiler_n', -61.5, BASEMENT_Y, -21.0, 0, 'Sub-Level Boiler Tunnel', true);
+  addNode('f0_sump_sw', -61.5, BASEMENT_Y, 5.0, 0, 'Maintenance Sump', true);
+  addNode('f0_gen_nw', -45.0, BASEMENT_Y, -21.0, 0, 'Old Generator Room', true);
+  addNode('f0_util_c', -45.0, BASEMENT_Y, 5.0, 0, 'Flooded Utility Hall');
+  addNode('f0_pump_se', -26.5, BASEMENT_Y, 7.0, 0, 'Pump Control Room', true);
+  addNode('f0_vault_ne', -26.5, BASEMENT_Y, -19.0, 0, 'Sealed Origin Vault', true);
+
+  link('f1_boiler', 'f1_b_stair_top');
+  link('f1_b_stair_top', 'f0_stair_bot');
+  link('f0_stair_bot', 'f0_boiler_n');
+  link('f0_boiler_n', 'f0_sump_sw');
+  link('f0_boiler_n', 'f0_gen_nw');
+  link('f0_sump_sw', 'f0_util_c');
+  link('f0_gen_nw', 'f0_util_c');
+  link('f0_util_c', 'f0_pump_se');
+  link('f0_gen_nw', 'f0_vault_ne');
 
   return {
     slabs,

@@ -14,7 +14,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
   const clamped = Math.max(0, Math.min(100, Math.round(progress)));
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#070a0f] px-6 text-center">
+    <div className="pointer-events-auto fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#070a0f] px-6 text-center">
       <div className="w-full max-w-md rounded-lg border border-white/10 bg-[#0c1017] p-7 shadow-2xl">
         <div className="text-[11px] font-medium tracking-[0.22em] text-amber-400/90 uppercase">
           {isEntering ? 'Entering Blackwood Academy' : 'Preparing School Complex'}

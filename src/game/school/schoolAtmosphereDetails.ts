@@ -6,6 +6,7 @@ import {
   buildAbandonedClassroomDecor,
   ExistingDeskAnchor,
 } from './abandonedClassrooms';
+import { ReservedFurnitureBox } from './storageCabinets';
 import {
   DoorSpawnSpec,
   KeycardSpawnSpec,
@@ -173,6 +174,7 @@ export interface AtmosphereLayoutContext {
   keycards?: KeycardSpawnSpec[];
   navNodes?: Map<string, NavNode>;
   existingDesks?: ExistingDeskAnchor[];
+  reservedBoxes?: ReservedFurnitureBox[];
 }
 
 export function buildSchoolAtmosphereDetails(
@@ -1463,6 +1465,7 @@ export function buildSchoolAtmosphereDetails(
         z: kc.z,
       })),
     ],
+    reservedBoxes: layoutContext?.reservedBoxes,
     track,
     highShadowCasters,
   });

@@ -4,8 +4,10 @@ import { HorrorAudio } from '../audio/horrorAudio';
 import { MaterialLibrary } from '../materials/materialLibrary';
 import {
   AABBCollider,
+  BASEMENT_Y,
   DoorInteractable,
   FLOOR_HEIGHT,
+  FloorId,
   GraphicsQuality,
   KeycardInteractable,
   LockerInteractable,
@@ -14,6 +16,8 @@ import {
 import { ElevatorSystem } from './elevatorSystem';
 import { buildSchoolAtmosphereDetails } from './schoolAtmosphereDetails';
 import { SchoolBlueprint, WallSegmentSpec } from './schoolLayout';
+import { getDrawerReservedBounds } from './searchableDrawers';
+import { getCabinetReservedBounds } from './storageCabinets';
 
 export interface LightAnchor {
   x: number;
@@ -34,7 +38,7 @@ export interface LightAnchor {
 export interface BuiltSchool {
   root: THREE.Group;
   colliders: AABBCollider[];
-  collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>;
+  collidersByFloor: Map<FloorId, AABBCollider[]>;
   stairs: StairRamp[];
   doors: DoorInteractable[];
   lockers: LockerInteractable[];
@@ -45,6 +49,8 @@ export interface BuiltSchool {
   ventPositions: THREE.Vector3[];
   dripPositions: THREE.Vector3[];
   brokenWindowPositions: THREE.Vector3[];
+  cctvConsolePos: THREE.Vector3;
+  securityMonitorScreen: THREE.MeshStandardMaterial | null;
   triggerSparkAt: (worldPos: THREE.Vector3) => void;
   triggerDebrisFallAt: (worldPos: THREE.Vector3) => void;
   triggerNearbyChairFall: (playerPos: THREE.Vector3, outPos?: THREE.Vector3) => THREE.Vector3 | null;
@@ -153,7 +159,7 @@ export function buildSchoolWorld(
     const geo = makeBoxGeo(w, h, d, cx, cy, cz, 0.25);
     buckets[s.material].push(geo);
 
-    if (s.y > 0.1) {
+    if ((s.thickness ?? 0.4) >= 0.2) {
       colliders.push({
         id: `slab_${s.y}_${cx}_${cz}`,
         minX: s.minX,
@@ -198,7 +204,7 @@ export function buildSchoolWorld(
   };
 
   const buildWallSegment = (spec: WallSegmentSpec, idx: number) => {
-    const baseY = (spec.floor - 1) * FLOOR_HEIGHT;
+    const baseY = spec.floor === 0 ? BASEMENT_Y : (spec.floor - 1) * FLOOR_HEIGHT;
     const wallH = spec.height ?? 4.6;
     const thick = spec.thickness ?? 0.34;
     const dx = spec.x2 - spec.x1;
@@ -417,6 +423,11 @@ export function buildSchoolWorld(
   // Floor 3 South Landing (Z=11.2, guards open side next to top of F2->F3 stairs)
   addRailing(-49, 11.2, -44.85, 11.2, 10.0);
   addRailing(44.85, 11.2, 49, 11.2, 10.0);
+
+  // Floor 1 Basement Stairwell Pit Safety Railings (inside Boiler Storage)
+  addRailing(-64.8, -13.6, -64.8, -3.6, 0);
+  addRailing(-68.2, -13.6, -64.8, -13.6, 0);
+  addRailing(-68.2, -13.6, -68.2, -3.6, 0);
 
   // 4 Monumental Atrium Pillars spanning all 3 floors (y=0..15)
   for (const [px, pz] of [
@@ -780,6 +791,91 @@ export function buildSchoolWorld(
   makeSignPlaque('EAST STAIRS', 'ACCESS FLOORS 1 · 2 · 3', '#38bdf8', 40.79, 3.62, -8.0, -Math.PI / 2);
   makeSignPlaque('2F · BIOLOGY LAB', 'KEYCARD II SECTOR', '#38bdf8', -35.5, 8.65, 20.29, Math.PI);
   makeSignPlaque("3F · PRINCIPAL'S ARCHIVE", 'KEYCARD III SECTOR', '#38bdf8', 35.5, 13.65, -20.29, 0);
+  makeSignPlaque('SUB-LEVEL BASEMENT', 'RESTRICTED BOILER ACCESS ↓', '#ef4444', -66.5, 3.35, -3.6, 0);
+  makeSignPlaque('IT BREATHES BELOW', 'SPECIMEN B-09 ORIGIN CHAMBER', '#dc2626', -36.22, BASEMENT_Y + 2.8, -19.0, -Math.PI / 2);
+  makeSignPlaque('3F SURVEILLANCE ROOM', 'LIVE CCTV SECURITY MONITORS', '#38bdf8', 63.0, 13.4, -14.25, 0);
+  makeSignPlaque('BIO-CONTAINMENT LAB', 'LEVEL 4 MUTATION EXPERIMENTS', '#10b981', -50.22, 8.35, 35.25, Math.PI / 2);
+
+  // E3B) Secret Basement Industrial Boilers, Steam Pipes & Abandoned Equipment (Floor 0, y = -5)
+  const boilerGrp = new THREE.Group();
+  const boilerTank = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.15, 1.15, 3.6, 16)), mats.rustMetal);
+  boilerTank.rotation.z = Math.PI / 2;
+  boilerTank.position.set(-61.5, BASEMENT_Y + 1.4, -29.5);
+  const genBlock = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.2, 1.85, 1.9)), mats.darkSteel);
+  genBlock.position.set(-45.0, BASEMENT_Y + 0.925, -27.5);
+  const genCoil = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.45, 0.45, 2.8, 12)), mats.brushedBrass);
+  genCoil.rotation.z = Math.PI / 2;
+  genCoil.position.set(-45.0, BASEMENT_Y + 1.9, -27.5);
+  boilerGrp.add(boilerTank, genBlock, genCoil);
+  for (const px of [-68.6, -54.4, -36.4]) {
+    const pipe = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 38, 10)), mats.rustMetal);
+    pipe.rotation.x = Math.PI / 2;
+    pipe.position.set(px, BASEMENT_Y + 3.9, -8);
+    boilerGrp.add(pipe);
+  }
+  root.add(boilerGrp);
+  addWallCollider('basement_boiler_tank', -61.5, BASEMENT_Y + 1.3, -29.5, 3.8, 2.6, 2.4, true, 'prop');
+  addWallCollider('basement_gen_unit', -45.0, BASEMENT_Y + 1.0, -27.5, 3.4, 2.0, 2.0, true, 'prop');
+
+  // E3C) 3F Security Surveillance Control Desk & Multi-Monitor Bank (65.2, 10, -7.25)
+  const cctvConsolePos = new THREE.Vector3(64.6, 10.0, -7.25);
+  const secDeskGrp = new THREE.Group();
+  secDeskGrp.position.copy(cctvConsolePos);
+  const secBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.3, 0.88, 4.2)), mats.darkSteel);
+  secBase.position.y = 0.44;
+  const secTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.45, 0.08, 4.35)), mats.oakWood);
+  secTop.position.y = 0.92;
+  const securityMonitorScreen = new THREE.MeshStandardMaterial({
+    color: 0x0f2b22,
+    emissive: 0x22c55e,
+    emissiveIntensity: 0.95,
+    roughness: 0.25,
+  });
+  disposableMaterials.push(securityMonitorScreen);
+  for (let m = 0; m < 4; m++) {
+    const mz = -1.35 + m * 0.9;
+    const housing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.56, 0.72)), mats.darkSteel);
+    housing.position.set(0.18, 1.36, mz);
+    const scr = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.62, 0.44)), securityMonitorScreen);
+    scr.rotation.y = -Math.PI / 2;
+    scr.position.set(0.09, 1.36, mz);
+    secDeskGrp.add(housing, scr);
+  }
+  secDeskGrp.add(secBase, secTop);
+  root.add(secDeskGrp);
+  addWallCollider('security_cctv_desk', 64.6, 10.7, -7.25, 1.5, 1.5, 4.4, false, 'prop');
+
+  // E3D) 2F Abandoned Experimental Lab Oscilloscopes, Broken Glass & Specimen Canisters
+  const labEquipGrp = new THREE.Group();
+  for (const [lx, lz] of [
+    [-31.0, 42.5],
+    [-25.5, 29.0],
+    [-64.5, 29.5],
+    [-55.0, 44.0],
+  ] as const) {
+    const table = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 0.82, 0.9)), mats.elevatorSteel);
+    table.position.set(lx, 5.41, lz);
+    const scope = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.55, 0.36, 0.42)), mats.darkSteel);
+    scope.position.set(lx - 0.3, 6.0, lz);
+    const scopeScr = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.36, 0.24)), mats.keycardGlow);
+    scopeScr.position.set(lx - 0.3, 6.01, lz + 0.215);
+    const jar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.16, 0.52, 12)), mats.glassPane);
+    jar.position.set(lx + 0.42, 6.08, lz);
+    labEquipGrp.add(table, scope, scopeScr, jar);
+    addWallCollider(`exp_lab_table_${lx}_${lz}`, lx, 5.5, lz, 1.65, 1.0, 0.95, false, 'prop');
+  }
+  // Broken lab glass patches around containment floor
+  for (const [gx, gz] of [
+    [-42.2, 41.5],
+    [-39.8, 38.2],
+    [-32.5, 39.5],
+  ] as const) {
+    const shard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.02, 0.72)), mats.brokenGlass);
+    shard.position.set(gx, 5.015, gz);
+    shard.rotation.y = gx * 0.4;
+    labEquipGrp.add(shard);
+  }
+  root.add(labEquipGrp);
 
   // E4) 3-STORY REALISTIC PASSENGER ELEVATOR SYSTEM
   const elevator = new ElevatorSystem(mats, colliders, quality, audio, onMechanicalNoise);
@@ -1086,6 +1182,16 @@ export function buildSchoolWorld(
     pushFixtureSpot(35.5, y, -35.0);
     pushFixtureSpot(60.0, y, -35.0);
   }
+  // Secret Basement ceiling fixtures (y = -0.85)
+  for (const [bx, bz] of [
+    [-61.5, -21.0],
+    [-61.5, 5.0],
+    [-45.0, -21.0],
+    [-45.0, 5.0],
+    [-26.5, -19.0],
+  ] as const) {
+    pushFixtureSpot(bx, BASEMENT_Y + 4.55, bz);
+  }
   const buildFixtureInst = (
     spots: Array<[number, number, number]>,
     mat: THREE.Material
@@ -1143,6 +1249,7 @@ export function buildSchoolWorld(
       keycards: blueprint.keycards,
       navNodes: blueprint.navNodes,
       existingDesks,
+      reservedBoxes: [...getCabinetReservedBounds(), ...getDrawerReservedBounds()],
     }
   );
 
@@ -1250,6 +1357,17 @@ export function buildSchoolWorld(
     glassWindow.position.set(spec.width * 0.55, 1.9, 0);
 
     pivot.add(leaf, kickplate, backplate, handleFront, handleBack, glassWindow);
+
+    // Secret Sliding Bookcase Door visual facade (camouflaged as an oak library bookcase)
+    if (spec.isSlidingSecretDoor) {
+      const facade = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(spec.width + 0.18, doorHeight + 0.15, 0.42)),
+        mats.oakWood
+      );
+      facade.position.set(spec.width * 0.5, (doorHeight + 0.15) * 0.5, 0);
+      pivot.add(facade);
+    }
+
     const closedAngle = spec.rotY;
     const openAngle = spec.rotY + Math.PI * 0.48;
     const initAngle = spec.startsOpen ? openAngle : closedAngle;
@@ -1271,6 +1389,11 @@ export function buildSchoolWorld(
     };
     colliders.push(col);
 
+    const slideClosedPos = spec.isSlidingSecretDoor ? pivot.position.clone() : undefined;
+    const slideOpenPos = spec.isSlidingSecretDoor
+      ? pivot.position.clone().add(new THREE.Vector3(Math.cos(spec.rotY) * (spec.width + 0.25), 0, -Math.sin(spec.rotY) * (spec.width + 0.25)))
+      : undefined;
+
     doors.push({
       id: spec.id,
       label: spec.label,
@@ -1283,6 +1406,10 @@ export function buildSchoolWorld(
       targetAngle: initAngle,
       isOpen: Boolean(spec.startsOpen),
       isExitDoor: spec.isExitDoor,
+      lockedByPuzzleId: spec.lockedByPuzzleId,
+      isSlidingSecretDoor: spec.isSlidingSecretDoor,
+      slideClosedPos,
+      slideOpenPos,
     });
   }
 
@@ -1447,7 +1574,7 @@ export function buildSchoolWorld(
   }
 
   // ---------------------------------------------------------------------------
-  // 10. SECURITY OVERRIDE KEYCARDS (Grounded Pedestal + Hovering Keycard)
+  // 10. SECURITY OVERRIDE KEYCARDS (Grounded Pedestal + Angled Card Cradle)
   // ---------------------------------------------------------------------------
   for (const kSpec of blueprint.keycards) {
     const floorY = (kSpec.floor - 1) * FLOOR_HEIGHT;
@@ -1461,24 +1588,27 @@ export function buildSchoolWorld(
     pedStem.position.y = 0.38;
     const pedCap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.07, 0.46)), mats.darkSteel);
     pedCap.position.y = 0.695;
-    const pedBeacon = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.02, 0.28)), mats.keycardGlow);
-    pedBeacon.position.y = 0.735;
-    pedestalGrp.add(pedBase, pedStem, pedCap, pedBeacon);
+    const pedBeacon = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.03, 0.3)), mats.keycardGlow);
+    pedBeacon.position.y = 0.745;
+    const cradleBlock = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.07, 0.14)), mats.darkSteel);
+    cradleBlock.position.set(0, 0.77, -0.04);
+    pedestalGrp.add(pedBase, pedStem, pedCap, pedBeacon, cradleBlock);
     root.add(pedestalGrp);
 
-    // Floating rotating keycard hovered cleanly above the pedestal
+    // Keycard seated physically inside the angled pedestal dock (no air-floating!)
     const grp = new THREE.Group();
-    grp.position.set(kSpec.x, kSpec.y + 0.12, kSpec.z);
+    grp.position.set(kSpec.x, floorY + 0.83, kSpec.z - 0.02);
 
     const card = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.26, 0.035)), mats.keycardGlow);
-    const ring = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.065, 0.016, 8, 16)), mats.brushedBrass);
-    ring.position.set(0, 0.17, 0);
+    card.rotation.x = -0.32;
+    const ring = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.055, 0.014, 8, 16)), mats.brushedBrass);
+    ring.position.set(0.16, 0.13, -0.03);
 
     grp.add(card, ring);
     root.add(grp);
 
-    const kLight = new THREE.PointLight(0x38bdf8, 3.6, 11.5, 1.5);
-    kLight.position.set(kSpec.x, kSpec.y + 0.45, kSpec.z);
+    const kLight = new THREE.PointLight(0x38bdf8, 3.4, 11.5, 1.5);
+    kLight.position.set(kSpec.x, floorY + 1.25, kSpec.z);
     root.add(kLight);
     keycardLights.push(kLight);
 
@@ -1489,7 +1619,7 @@ export function buildSchoolWorld(
       zone: kSpec.zone,
       mesh: grp,
       light: kLight,
-      position: new THREE.Vector3(kSpec.x, kSpec.y + 0.12, kSpec.z),
+      position: new THREE.Vector3(kSpec.x, floorY + 0.85, kSpec.z),
       collected: false,
     });
   }
@@ -1635,6 +1765,13 @@ export function buildSchoolWorld(
     // Stairwell Emergency Sconces
     { x: -45, y: 7.5, z: 5, color: 0xff463d, intensity: 9.8, dist: 34, flickerPhase: 0.8, isEmergency: true, protectedNav: true },
     { x: 45, y: 7.5, z: 5, color: 0xff463d, intensity: 9.8, dist: 34, isEmergency: true, protectedNav: true },
+    // Secret Basement Industrial & Emergency Lights (Floor 0)
+    { x: -66.5, y: -1.1, z: -8.5, color: 0xff3640, intensity: 6.4, dist: 18, isEmergency: true, protectedNav: true },
+    { x: -61.5, y: -1.2, z: -21.0, color: 0xd99b52, intensity: 6.2, dist: 22, flickerPhase: 1.4 },
+    { x: -61.5, y: -1.2, z: 5.0, color: 0x6ea6b8, intensity: 5.8, dist: 22, flickerPhase: 2.9 },
+    { x: -45.0, y: -1.2, z: -21.0, color: 0xd9a05b, intensity: 6.4, dist: 24, flickerPhase: 4.1 },
+    { x: -45.0, y: -1.2, z: 5.0, color: 0x5ca4b4, intensity: 5.6, dist: 24, flickerPhase: 0.7 },
+    { x: -26.5, y: -1.2, z: -19.0, color: 0xff3b48, intensity: 5.8, dist: 20, flickerPhase: 3.3 },
   ];
 
   lightAnchors.forEach((a, idx) => {
@@ -1972,7 +2109,8 @@ export function buildSchoolWorld(
   };
 
   // Build spatial floor buckets so physics & LOS raycasts skip other floors
-  const collidersByFloor = new Map<1 | 2 | 3, AABBCollider[]>([
+  const collidersByFloor = new Map<FloorId, AABBCollider[]>([
+    [0, []],
     [1, []],
     [2, []],
     [3, []],
@@ -1985,6 +2123,7 @@ export function buildSchoolWorld(
       collidersByFloor.get(3)!.push(c);
       continue;
     }
+    if (c.minY <= -0.05 && c.maxY >= -5.6) collidersByFloor.get(0)!.push(c);
     if (c.minY <= 4.9 && c.maxY >= -0.5) collidersByFloor.get(1)!.push(c);
     if (c.minY <= 9.9 && c.maxY >= 2.6) collidersByFloor.get(2)!.push(c);
     if (c.minY <= 15.5 && c.maxY >= 7.6) collidersByFloor.get(3)!.push(c);
@@ -2004,6 +2143,8 @@ export function buildSchoolWorld(
     ventPositions: atmosphereDetails.ventPositions,
     dripPositions: atmosphereDetails.dripPositions,
     brokenWindowPositions: atmosphereDetails.brokenWindowPositions,
+    cctvConsolePos,
+    securityMonitorScreen,
     triggerSparkAt: atmosphereDetails.triggerSparkAt,
     triggerDebrisFallAt: atmosphereDetails.triggerDebrisFallAt,
     triggerNearbyChairFall: atmosphereDetails.triggerNearbyChairFall,

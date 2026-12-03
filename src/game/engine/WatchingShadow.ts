@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
-import { AABBCollider, FLOOR_HEIGHT } from '../types';
+import { AABBCollider, FLOOR_HEIGHT, FloorId } from '../types';
 
 export type WatchingShadowMode = 'corridor_end' | 'behind_window' | 'turn_around';
 
@@ -149,9 +149,9 @@ export class WatchingShadowSystem {
     mode: WatchingShadowMode,
     playerPos: THREE.Vector3,
     playerYaw: number,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     elapsed: number,
-    collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>,
+    collidersByFloor: Map<FloorId, AABBCollider[]>,
     audio?: HorrorAudio
   ): boolean {
     if (mode === 'behind_window') {
@@ -244,9 +244,9 @@ export class WatchingShadowSystem {
     elapsed: number,
     playerPos: THREE.Vector3,
     playerYaw: number,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     cameraForward: THREE.Vector3,
-    collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>,
+    collidersByFloor: Map<FloorId, AABBCollider[]>,
     audio: HorrorAudio,
     suppressSpawns = false
   ): void {

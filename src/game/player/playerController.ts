@@ -8,28 +8,40 @@ import {
 } from '../school/psychologicalProps';
 import { ClueNoteInteractable, PuzzleSystem, PuzzleTerminalInteractable } from '../school/puzzleSystem';
 import { SurfaceHazardSystem } from '../school/surfaceHazards';
+import {
+  EndlessCorridorSystem,
+  InjuryAndMedkitSystem,
+  LoreDocumentsSystem,
+} from '../school/expansionSystems';
+import { clueEntryToReadable, loreEntryToReadable } from '../school/bilingualDocuments';
+import { DrawerHorrorKind, SearchableDrawersSystem } from '../school/searchableDrawers';
+import { StorageCabinetsSystem } from '../school/storageCabinets';
 import { RoomZone } from '../school/schoolLayout';
 import { SnakeAIController } from '../snake/snakeAI';
 import {
   AABBCollider,
+  BASEMENT_Y,
   ClueEntry,
   DoorInteractable,
   FakeKeycardInteractable,
   FLOOR_HEIGHT,
+  FloorId,
   HideSpotInteractable,
   HidingPhase,
   InteractActionKind,
   KeycardInteractable,
   LockerInteractable,
+  LoreDocumentEntry,
   PLAYER_CROUCH_EYE,
   PLAYER_RADIUS,
   PLAYER_STAND_EYE,
+  ReadableDocument,
   StairRamp,
   TouchInputState,
 } from '../types';
 
 export interface PlayerUpdateResult {
-  floor: 1 | 2 | 3;
+  floor: FloorId;
   zoneName: string;
   promptText: string | null;
   interactKind: InteractActionKind;
@@ -48,7 +60,7 @@ const _promptScratch: { text: string | null; kind: InteractActionKind } = {
   text: null,
   kind: 'none',
 };
-const _zoneScratch: { floor: 1 | 2 | 3; name: string } = { floor: 1, name: '' };
+const _zoneScratch: { floor: FloorId; name: string } = { floor: 1, name: '' };
 const _collectedFloorsScratch: Array<1 | 2 | 3> = [];
 const PUSHBACK_ZONES: ReadonlyArray<readonly [number, number]> = [
   [1.76, 0.62],
@@ -81,7 +93,7 @@ export class PlayerController {
 
   private camera: THREE.PerspectiveCamera;
   private colliders: AABBCollider[];
-  private collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>;
+  private collidersByFloor: Map<FloorId, AABBCollider[]>;
   private stairs: StairRamp[];
   private doors: DoorInteractable[];
   private lockers: LockerInteractable[];
@@ -116,6 +128,27 @@ export class PlayerController {
   private onCursedKeyPickup: ((ck: CursedKeyInteractable) => void) | null = null;
   private onPhoneTrigger: (() => void) | null = null;
   private hasPhoneCheck: (() => boolean) | null = null;
+  private injurySystem: InjuryAndMedkitSystem | null = null;
+  private loreSystem: LoreDocumentsSystem | null = null;
+  private drawersSystem: SearchableDrawersSystem | null = null;
+  private cabinetsSystem: StorageCabinetsSystem | null = null;
+  private endlessCorridorSystem: EndlessCorridorSystem | null = null;
+  private cctvConsolePos: THREE.Vector3 | null = null;
+  private onOpenCctv: (() => void) | null = null;
+  private onLoreCollected: ((doc: LoreDocumentEntry) => void) | null = null;
+  private onOpenDocument: ((doc: ReadableDocument) => void) | null = null;
+  private onDrawerHorror: ((kind: DrawerHorrorKind, pos: THREE.Vector3) => void) | null = null;
+  private onPhotoDiscovered: ((photo: {
+    id: string;
+    title: string;
+    caption: string;
+    floor: FloorId;
+    zone: string;
+  }) => void) | null = null;
+  private onCabinetStateChanged: (() => void) | null = null;
+  private onUseMedkitCallback: (() => void) | null = null;
+  private noiseListeners: Array<(origin: THREE.Vector3, radius: number) => void> = [];
+  public readonly discoveredZones = new Set<string>();
   private trapMoveScale = 1.0;
   private simElapsed = 0;
 
@@ -155,7 +188,7 @@ export class PlayerController {
     scene: THREE.Scene,
     domElement: HTMLElement,
     colliders: AABBCollider[],
-    collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>,
+    collidersByFloor: Map<FloorId, AABBCollider[]>,
     stairs: StairRamp[],
     doors: DoorInteractable[],
     lockers: LockerInteractable[],
@@ -267,6 +300,11 @@ export class PlayerController {
       kc.light.visible = true;
       kc.light.intensity = 3.6;
     }
+    this.discoveredZones.clear();
+    const startZone = this.getZoneInfo();
+    if (startZone.name) {
+      this.discoveredZones.add(startZone.name);
+    }
     this.syncCamera(0);
   }
 
@@ -310,6 +348,52 @@ export class PlayerController {
     this.onCursedKeyPickup = cbs.onCursedKeyPickup ?? null;
     this.onPhoneTrigger = cbs.onPhoneTrigger ?? null;
     this.hasPhoneCheck = cbs.hasPhoneCheck ?? null;
+  }
+
+  public setExpansionSystems(opts: {
+    injurySystem?: InjuryAndMedkitSystem | null;
+    loreSystem?: LoreDocumentsSystem | null;
+    drawersSystem?: SearchableDrawersSystem | null;
+    cabinetsSystem?: StorageCabinetsSystem | null;
+    endlessCorridorSystem?: EndlessCorridorSystem | null;
+    cctvConsolePos?: THREE.Vector3 | null;
+    onOpenCctv?: () => void;
+    onLoreCollected?: (doc: LoreDocumentEntry) => void;
+    onOpenDocument?: (doc: ReadableDocument) => void;
+    onDrawerHorror?: (kind: DrawerHorrorKind, pos: THREE.Vector3) => void;
+    onPhotoDiscovered?: (photo: {
+      id: string;
+      title: string;
+      caption: string;
+      floor: FloorId;
+      zone: string;
+    }) => void;
+    onCabinetStateChanged?: () => void;
+    onUseMedkit?: () => void;
+  }): void {
+    this.injurySystem = opts.injurySystem ?? null;
+    this.loreSystem = opts.loreSystem ?? null;
+    this.drawersSystem = opts.drawersSystem ?? null;
+    this.cabinetsSystem = opts.cabinetsSystem ?? null;
+    this.endlessCorridorSystem = opts.endlessCorridorSystem ?? null;
+    this.cctvConsolePos = opts.cctvConsolePos ?? null;
+    this.onOpenCctv = opts.onOpenCctv ?? null;
+    this.onLoreCollected = opts.onLoreCollected ?? null;
+    this.onOpenDocument = opts.onOpenDocument ?? null;
+    this.onDrawerHorror = opts.onDrawerHorror ?? null;
+    this.onPhotoDiscovered = opts.onPhotoDiscovered ?? null;
+    this.onCabinetStateChanged = opts.onCabinetStateChanged ?? null;
+    this.onUseMedkitCallback = opts.onUseMedkit ?? null;
+  }
+
+  public clearInputs(): void {
+    this.keys.clear();
+    this.draggingLook = false;
+    this.touchInput.moveX = 0;
+    this.touchInput.moveY = 0;
+    this.touchInput.lookDeltaX = 0;
+    this.touchInput.lookDeltaY = 0;
+    this.touchInput.sprint = false;
   }
 
   public reloadBattery(): boolean {
@@ -489,10 +573,11 @@ export class PlayerController {
       }
       if (bestNote) {
         const entry = this.puzzleSystem.collectClue(bestNote);
-        this.audio.playPuzzleClick();
+        this.audio.playPaperOpen();
         this.statusBanner = `${entry.title}: ${entry.body}`;
-        this.statusBannerTimer = 7.2;
+        this.statusBannerTimer = 5.5;
         this.onClueCollected?.(entry);
+        this.onOpenDocument?.(clueEntryToReadable(entry));
         return { escaped: false };
       }
 
@@ -514,7 +599,7 @@ export class PlayerController {
     // 1c2. Check Battery Pickups, Reception Phone, and Cursed Relic Keys
     if (this.psychCollectibles) {
       for (const ck of this.psychCollectibles.cursedKeys) {
-        if (ck.collected) continue;
+        if (ck.collected || !ck.mesh.visible) continue;
         if (Math.abs(eye.y - ck.position.y) < 1.9 && eye.distanceTo(ck.position) < 2.65) {
           ck.collected = true;
           ck.mesh.visible = false;
@@ -553,6 +638,200 @@ export class PlayerController {
           return { escaped: false };
         }
       }
+    }
+
+    // 1c3. Check Medkits, Lore Documents, Endless Corridor Exit Sigil, and 3F CCTV Console
+    if (this.endlessCorridorSystem?.active && this.endlessCorridorSystem.exitClueAvailable) {
+      if (
+        Math.abs(eye.y - (this.endlessCorridorSystem.exitCluePos.y + 1.0)) < 2.2 &&
+        eye.distanceTo(this.endlessCorridorSystem.exitCluePos) < 2.85
+      ) {
+        this.endlessCorridorSystem.breakLoop(this.audio, this.position);
+        this.setStatusBanner('Illusion shattered — the corridor opens back up.', 3.8);
+        return { escaped: false };
+      }
+    }
+
+    if (this.injurySystem) {
+      for (const kit of this.injurySystem.medkits) {
+        if (kit.collected) continue;
+        if (Math.abs(eye.y - kit.position.y) < 1.9 && eye.distanceTo(kit.position) < 2.65) {
+          if (this.injurySystem.pickupMedkit(kit)) {
+            this.audio.playPuzzleClick();
+            this.setStatusBanner(
+              `Picked up First-Aid Kit (${this.injurySystem.state.medkitsCarried}/${this.injurySystem.state.maxMedkits}). Press H to heal.`,
+              3.8
+            );
+          } else {
+            this.setStatusBanner('Medkit pouch full (3/3). Press H when injured.', 2.8);
+          }
+          return { escaped: false };
+        }
+      }
+    }
+
+    if (this.loreSystem) {
+      for (const doc of this.loreSystem.docs) {
+        if (Math.abs(eye.y - doc.position.y) < 1.9 && eye.distanceTo(doc.position) < 2.65) {
+          const entry = this.loreSystem.collectDoc(doc);
+          this.audio.playPaperOpen();
+          this.setStatusBanner(`Archive File · ${entry.title}`, 4.5);
+          this.onLoreCollected?.(entry);
+          this.onOpenDocument?.(loreEntryToReadable(entry));
+          return { escaped: false };
+        }
+      }
+    }
+
+    if (this.cabinetsSystem) {
+      this.camera.getWorldDirection(_camDir);
+      const cabTarget = this.cabinetsSystem.findTargetCabinet(eye, _camDir);
+      if (cabTarget) {
+        const outcome = this.cabinetsSystem.interact(cabTarget, this.audio);
+        if (outcome.handled) {
+          if (outcome.opened) {
+            this.emitNoise(cabTarget.cabinet.centerWorld, 5.5);
+          }
+          if (outcome.collectedKind === 'battery') {
+            this.spareBatteries++;
+            if (this.batteryPct < 25) {
+              this.reloadBattery();
+            } else {
+              this.setStatusBanner(
+                `Found Battery Cell in cabinet (${this.spareBatteries} spare). Press R to reload.`,
+                3.4
+              );
+            }
+          } else if (outcome.collectedKind === 'medkit') {
+            const medRes = this.injurySystem?.grantDrawerMedkit() ?? 'stored';
+            if (medRes === 'stored') {
+              this.setStatusBanner(
+                `Found First-Aid Kit (${this.injurySystem?.state.medkitsCarried ?? 1}/${this.injurySystem?.state.maxMedkits ?? 3}). Press H to heal.`,
+                3.8
+              );
+            } else if (medRes === 'applied') {
+              this.setStatusBanner('Applied emergency cabinet bandages (+35 HP).', 3.4);
+            } else {
+              this.setStatusBanner('Medkit pouch full (3/3) — spare bandages tucked aside.', 2.8);
+            }
+          } else if (outcome.collectedKind === 'blood_container') {
+            const bloodRes = this.injurySystem?.grantBloodContainer();
+            this.setStatusBanner(
+              bloodRes?.bonusKit
+                ? `Transfusion Container stabilized (${bloodRes.health}/100 HP · +1 Medkit stored)!`
+                : `Blood Container used (+45 HP -> ${bloodRes?.health ?? 100}/100 HP).`,
+              3.8
+            );
+          } else if (outcome.collectedKind === 'healing_supply') {
+            const healRes = this.injurySystem?.grantHealingSupply();
+            this.setStatusBanner(
+              healRes?.bonusKit
+                ? `Antiseptic Supply applied (${healRes.health}/100 HP · +1 Medkit stored)!`
+                : `Healing Supply applied (+28 HP -> ${healRes?.health ?? 100}/100 HP).`,
+              3.6
+            );
+          } else if (outcome.collectedKind === 'cursed_key') {
+            const ck =
+              this.psychCollectibles?.cursedKeys.find((k) => k.id === outcome.cursedKeyId) ??
+              this.psychCollectibles?.cursedKeys.find((k) => !k.collected);
+            if (ck && !ck.collected) {
+              ck.collected = true;
+              this.onCursedKeyPickup?.(ck);
+              this.setStatusBanner(`${ck.label} taken — A DARK PRESENCE STIRS!`, 4.6);
+            } else if (outcome.statusBanner) {
+              this.setStatusBanner(outcome.statusBanner, 3.8);
+            }
+          } else if (outcome.openedDocument) {
+            this.setStatusBanner(outcome.statusBanner ?? outcome.openedDocument.title, 4.0);
+            this.onOpenDocument?.(outcome.openedDocument);
+          } else if (outcome.discoveredPhoto) {
+            this.onPhotoDiscovered?.(outcome.discoveredPhoto);
+            this.setStatusBanner(
+              outcome.statusBanner ?? `Saved "${outcome.discoveredPhoto.title}" to Gallery.`,
+              4.0
+            );
+          } else if (outcome.statusBanner) {
+            this.setStatusBanner(outcome.statusBanner, 3.6);
+          }
+          this.onCabinetStateChanged?.();
+          return { escaped: false };
+        }
+      }
+    }
+
+    if (this.drawersSystem) {
+      this.camera.getWorldDirection(_camDir);
+      const drawerTarget = this.drawersSystem.findTargetDrawer(eye, _camDir);
+      if (drawerTarget) {
+        const outcome = this.drawersSystem.interactDrawer(
+          drawerTarget.drawer,
+          this.simElapsed,
+          this.audio
+        );
+        if (outcome.handled) {
+          if (outcome.opened) {
+            const noiseRad = outcome.horrorEvent?.kind === 'drop_clatter' ? 16 : 6.5;
+            this.emitNoise(drawerTarget.drawer.handleWorldPos, noiseRad);
+          }
+          if (outcome.horrorEvent) {
+            this.onDrawerHorror?.(outcome.horrorEvent.kind, outcome.horrorEvent.position);
+          }
+          if (outcome.collectedBattery) {
+            this.spareBatteries++;
+            if (this.batteryPct < 25) {
+              this.reloadBattery();
+            } else {
+              this.setStatusBanner(
+                `Found Battery Cell in drawer (${this.spareBatteries} spare). Press R to reload.`,
+                3.4
+              );
+            }
+          } else if (outcome.collectedMedkit) {
+            const medRes = this.injurySystem?.grantDrawerMedkit() ?? 'stored';
+            if (medRes === 'stored') {
+              this.setStatusBanner(
+                `Found First-Aid Kit (${this.injurySystem?.state.medkitsCarried ?? 1}/${this.injurySystem?.state.maxMedkits ?? 3}). Press H to heal.`,
+                3.8
+              );
+            } else if (medRes === 'applied') {
+              this.setStatusBanner('Applied emergency drawer bandages (+35 HP).', 3.4);
+            } else {
+              this.setStatusBanner('Medkit pouch full (3/3) — bandages left in drawer pouch.', 2.8);
+            }
+          } else if (outcome.collectedRareTonic) {
+            const hp = this.injurySystem?.healAmount(outcome.collectedRareTonic.hpGain) ?? 100;
+            this.batteryPct = Math.min(100, this.batteryPct + outcome.collectedRareTonic.batteryGain);
+            this.flashlightFlickering = false;
+            this.flashlightSputterFactor = 1.0;
+            this.setStatusBanner(
+              `Emergency Recovery Kit used (+${outcome.collectedRareTonic.hpGain} HP -> ${hp}, +${outcome.collectedRareTonic.batteryGain}% Light)!`,
+              4.2
+            );
+          } else if (outcome.openedDocument) {
+            this.setStatusBanner(outcome.statusBanner ?? outcome.openedDocument.title, 4.0);
+            this.onOpenDocument?.(outcome.openedDocument);
+          } else if (outcome.discoveredPhoto) {
+            this.onPhotoDiscovered?.(outcome.discoveredPhoto);
+            this.setStatusBanner(
+              outcome.statusBanner ?? `Saved "${outcome.discoveredPhoto.title}" to Gallery.`,
+              4.0
+            );
+          } else if (outcome.statusBanner) {
+            this.setStatusBanner(outcome.statusBanner, 3.8);
+          }
+          return { escaped: false };
+        }
+      }
+    }
+
+    if (
+      this.cctvConsolePos &&
+      Math.abs(eye.y - this.cctvConsolePos.y) < 2.1 &&
+      eye.distanceTo(this.cctvConsolePos) < 2.95
+    ) {
+      this.audio.playCctvSwitch();
+      this.onOpenCctv?.();
+      return { escaped: false };
     }
 
     // 1d. Check nearby Elevator Call Panel or Interior Floor Panel
@@ -647,6 +926,14 @@ export class PlayerController {
         }
       }
 
+      const puzzleLock = this.puzzleSystem?.isDoorLockedByPuzzle(bestDoor.id) ?? null;
+      if (puzzleLock) {
+        this.audio.playDoorLockClank(bestDoor.center);
+        this.statusBanner = `Sealed — Disengage ${puzzleLock.title} first!`;
+        this.statusBannerTimer = 4.0;
+        return { escaped: false };
+      }
+
       if ((bestDoor.lockedUntil ?? 0) > this.simElapsed) {
         this.audio.playDoorLockClank(bestDoor.center);
         this.statusBanner = 'Door Jammed & Temporarily Locked — Find Another Route!';
@@ -657,8 +944,13 @@ export class PlayerController {
       bestDoor.isOpen = !bestDoor.isOpen;
       bestDoor.targetAngle = bestDoor.isOpen ? bestDoor.openAngle : bestDoor.closedAngle;
       bestDoor.collider.active = !bestDoor.isOpen;
-      this.audio.playDoor(bestDoor.isOpen);
-      this.emitNoise(bestDoor.center, 17);
+      if (bestDoor.isSlidingSecretDoor) {
+        this.audio.playSecretDoorSlide(bestDoor.center);
+        this.emitNoise(bestDoor.center, 14);
+      } else {
+        this.audio.playDoor(bestDoor.isOpen);
+        this.emitNoise(bestDoor.center, 17);
+      }
       this.lastLoudNoiseAt = this.simElapsed;
     }
 
@@ -724,10 +1016,20 @@ export class PlayerController {
       this.flashlightSputterFactor = this.batteryPct > 0 ? 1.0 : 0;
     }
 
-    // Animate doors & double-door lockers smoothly (skip settled matrices)
+    // Animate doors (swinging & sliding secret bookcase doors) & double-door lockers smoothly
     for (let i = 0; i < this.doors.length; i++) {
       const door = this.doors[i];
-      if (Math.abs(door.currentAngle - door.targetAngle) > 0.0004) {
+      if (door.isSlidingSecretDoor && door.slideClosedPos && door.slideOpenPos) {
+        const span = Math.max(0.001, Math.abs(door.openAngle - door.closedAngle));
+        if (Math.abs(door.currentAngle - door.targetAngle) > 0.0004) {
+          door.currentAngle = THREE.MathUtils.damp(door.currentAngle, door.targetAngle, 6.5, safeDt);
+          const slideT = THREE.MathUtils.clamp((door.currentAngle - door.closedAngle) / (door.openAngle - door.closedAngle || span), 0, 1);
+          door.pivot.position.lerpVectors(door.slideClosedPos, door.slideOpenPos, slideT);
+        } else if (door.currentAngle !== door.targetAngle) {
+          door.currentAngle = door.targetAngle;
+          door.pivot.position.copy(door.isOpen ? door.slideOpenPos : door.slideClosedPos);
+        }
+      } else if (Math.abs(door.currentAngle - door.targetAngle) > 0.0004) {
         door.currentAngle = THREE.MathUtils.damp(door.currentAngle, door.targetAngle, 9.0, safeDt);
         door.pivot.rotation.y = door.currentAngle;
       } else if (door.pivot.rotation.y !== door.targetAngle) {
@@ -917,7 +1219,8 @@ export class PlayerController {
 
     this.isSprinting = wantsSprint;
     const baseSpeed = this.isCrouching ? 2.25 : wantsSprint ? 7.45 : 4.45;
-    const targetSpeed = baseSpeed * this.trapMoveScale;
+    const injuryScale = this.injurySystem ? Math.max(0.7, this.injurySystem.state.speedScale) : 1.0;
+    const targetSpeed = baseSpeed * this.trapMoveScale * injuryScale;
     const targetFov = wantsSprint ? 77.5 : this.isCrouching ? 69 : 72;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, safeDt);
@@ -994,9 +1297,14 @@ export class PlayerController {
       this.resolveSnakePushback();
     }
 
-    // Bounds inside expanded 140m x 100m campus grounds
+    // Bounds inside expanded 140m x 100m campus grounds (+ Basement depth safety floor)
     this.position.x = THREE.MathUtils.clamp(this.position.x, -69.2, 69.2);
     this.position.z = THREE.MathUtils.clamp(this.position.z, -49.2, 52.0);
+    if (this.position.y < BASEMENT_Y - 0.5) {
+      this.position.y = BASEMENT_Y;
+      this.velocity.y = 0;
+      this.grounded = true;
+    }
 
     // Smooth crouch eye height & stride head-bob + footsteps + noise emission
     const targetEye = this.isCrouching ? PLAYER_CROUCH_EYE : PLAYER_STAND_EYE;
@@ -1035,6 +1343,9 @@ export class PlayerController {
 
     const promptInfo = this.findNearestPrompt();
     const info = this.getZoneInfo();
+    if (info.name) {
+      this.discoveredZones.add(info.name);
+    }
 
     return {
       floor: info.floor,
@@ -1047,12 +1358,17 @@ export class PlayerController {
   }
 
   private syncCamera(bobOffset: number): void {
+    const limp = this.injurySystem?.state.limpIntensity ?? 0;
+    const limpRoll =
+      limp > 0.05 && this.currentSpeed > 0.45
+        ? Math.sin(this.headBobPhase * 0.5) * 0.032 * limp
+        : 0;
     this.camera.position.set(
       this.position.x,
       this.position.y + this.currentEyeHeight + bobOffset,
       this.position.z
     );
-    _camEuler.set(this.pitch, this.yaw + Math.PI, 0, 'YXZ');
+    _camEuler.set(this.pitch, this.yaw + Math.PI, limpRoll, 'YXZ');
     this.camera.quaternion.setFromEuler(_camEuler);
 
     // Aim flashlight slightly offset like a handheld torch (zero heap allocations)
@@ -1070,7 +1386,7 @@ export class PlayerController {
     const minY = y + 0.35; // Allows stepping smoothly onto stair treads
     const maxY = y + (this.isCrouching ? 1.15 : 1.82);
 
-    const floorKey: 1 | 2 | 3 = y >= 7.5 ? 3 : y >= 2.5 ? 2 : 1;
+    const floorKey: FloorId = y < -0.5 ? 0 : y >= 7.5 ? 3 : y >= 2.5 ? 2 : 1;
     const list = this.collidersByFloor.get(floorKey) ?? this.colliders;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -1137,12 +1453,19 @@ export class PlayerController {
     }
   }
 
+  public addNoiseListener(listener: (origin: THREE.Vector3, radius: number) => void): void {
+    this.noiseListeners.push(listener);
+  }
+
   public emitNoise(origin: THREE.Vector3, radius: number): void {
     this.snakeAI.notifyNoise(origin, radius);
+    for (let i = 0; i < this.noiseListeners.length; i++) {
+      this.noiseListeners[i](origin, radius);
+    }
   }
 
   private getSupportHeight(x: number, y: number, z: number): number {
-    let bestY = 0;
+    let bestY = -12;
 
     // Check moving elevator cabin floor deck (bridge landing threshold sill whenever docked & doors not shut)
     const nearestFloorY = Math.round(this.elevator.cabinY / FLOOR_HEIGHT) * FLOOR_HEIGHT;
@@ -1252,7 +1575,7 @@ export class PlayerController {
     }
     if (this.psychCollectibles) {
       for (const ck of this.psychCollectibles.cursedKeys) {
-        if (!ck.collected && Math.abs(eye.y - ck.position.y) < 1.9 && eye.distanceTo(ck.position) < 2.65) {
+        if (!ck.collected && ck.mesh.visible && Math.abs(eye.y - ck.position.y) < 1.9 && eye.distanceTo(ck.position) < 2.65) {
           _promptScratch.text = `Press E · Take ${ck.label}`;
           _promptScratch.kind = 'cursed_key';
           return _promptScratch;
@@ -1271,6 +1594,63 @@ export class PlayerController {
           return _promptScratch;
         }
       }
+    }
+    if (this.endlessCorridorSystem?.active && this.endlessCorridorSystem.exitClueAvailable) {
+      if (
+        Math.abs(eye.y - (this.endlessCorridorSystem.exitCluePos.y + 1.0)) < 2.2 &&
+        eye.distanceTo(this.endlessCorridorSystem.exitCluePos) < 2.85
+      ) {
+        _promptScratch.text = 'Press E · Shatter Corridor Illusion';
+        _promptScratch.kind = 'endless_clue';
+        return _promptScratch;
+      }
+    }
+    if (this.injurySystem) {
+      for (const kit of this.injurySystem.medkits) {
+        if (!kit.collected && Math.abs(eye.y - kit.position.y) < 1.9 && eye.distanceTo(kit.position) < 2.65) {
+          _promptScratch.text = 'Press E · Pick up First-Aid Kit';
+          _promptScratch.kind = 'medkit';
+          return _promptScratch;
+        }
+      }
+    }
+    if (this.loreSystem) {
+      for (const doc of this.loreSystem.docs) {
+        if (Math.abs(eye.y - doc.position.y) < 1.9 && eye.distanceTo(doc.position) < 2.65) {
+          _promptScratch.text = doc.entry.collected
+            ? `Press E · Re-read ${doc.entry.title}`
+            : `Press E · Read ${doc.entry.title}`;
+          _promptScratch.kind = 'lore_doc';
+          return _promptScratch;
+        }
+      }
+    }
+    if (this.cabinetsSystem) {
+      this.camera.getWorldDirection(_camDir);
+      const cabPrompt = this.cabinetsSystem.findTargetCabinet(eye, _camDir);
+      if (cabPrompt) {
+        _promptScratch.text = cabPrompt.promptText;
+        _promptScratch.kind = cabPrompt.kind;
+        return _promptScratch;
+      }
+    }
+    if (this.drawersSystem) {
+      this.camera.getWorldDirection(_camDir);
+      const drawerPrompt = this.drawersSystem.findTargetDrawer(eye, _camDir);
+      if (drawerPrompt) {
+        _promptScratch.text = drawerPrompt.promptText;
+        _promptScratch.kind = drawerPrompt.kind;
+        return _promptScratch;
+      }
+    }
+    if (
+      this.cctvConsolePos &&
+      Math.abs(eye.y - this.cctvConsolePos.y) < 2.1 &&
+      eye.distanceTo(this.cctvConsolePos) < 2.95
+    ) {
+      _promptScratch.text = 'Press E · Access CCTV Security Terminal';
+      _promptScratch.kind = 'cctv_console';
+      return _promptScratch;
     }
     const elevPrompt = this.elevator.getNearbyInteract(eye, this.position);
     if (elevPrompt) {
@@ -1303,6 +1683,12 @@ export class PlayerController {
           _promptScratch.kind = this.keycardsCollected >= this.keycards.length ? 'door' : 'exit_locked';
           return _promptScratch;
         }
+        const puzzleLock = this.puzzleSystem?.isDoorLockedByPuzzle(door.id) ?? null;
+        if (puzzleLock) {
+          _promptScratch.text = `Sealed — Solve ${puzzleLock.title} First`;
+          _promptScratch.kind = 'door_locked';
+          return _promptScratch;
+        }
         if ((door.lockedUntil ?? 0) > this.simElapsed) {
           const secs = Math.max(1, Math.ceil((door.lockedUntil ?? 0) - this.simElapsed));
           _promptScratch.text = `Locked (${secs}s) · Find Another Route`;
@@ -1319,9 +1705,9 @@ export class PlayerController {
     return _promptScratch;
   }
 
-  private getZoneInfo(): { floor: 1 | 2 | 3; name: string } {
-    const floor: 1 | 2 | 3 =
-      this.position.y >= 8.5 ? 3 : this.position.y >= 3.8 ? 2 : 1;
+  private getZoneInfo(): { floor: FloorId; name: string } {
+    const floor: FloorId =
+      this.position.y < -2.2 ? 0 : this.position.y >= 8.5 ? 3 : this.position.y >= 3.8 ? 2 : 1;
     _zoneScratch.floor = floor;
     for (let i = 0; i < this.zones.length; i++) {
       const z = this.zones[i];
@@ -1336,7 +1722,7 @@ export class PlayerController {
         return _zoneScratch;
       }
     }
-    _zoneScratch.name = `${floor}F Corridor`;
+    _zoneScratch.name = floor === 0 ? 'Secret Basement Corridor' : `${floor}F Corridor`;
     return _zoneScratch;
   }
 
@@ -1371,6 +1757,8 @@ export class PlayerController {
 
     if (e.code === 'KeyR') {
       this.reloadBattery();
+    } else if (e.code === 'KeyH') {
+      this.onUseMedkitCallback?.();
     } else if (e.code === 'KeyT') {
       if (this.hasPhoneCheck?.()) {
         this.onPhoneTrigger?.();
@@ -1388,8 +1776,12 @@ export class PlayerController {
     }
   };
 
-  public getZoneInfoPublic(): { floor: 1 | 2 | 3; name: string } {
+  public getZoneInfoPublic(): { floor: FloorId; name: string } {
     return this.getZoneInfo();
+  }
+
+  public getDiscoveredZones(): string[] {
+    return Array.from(this.discoveredZones);
   }
 
   private onKeyUp = (e: KeyboardEvent) => {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
 import { SnakeAIController } from '../snake/snakeAI';
 import { GiantSnakeModel, SnakeCinematicPose } from '../snake/snakeModel';
-import { AABBCollider, CaptureCinematicPhase, CaptureDeathVariant, GraphicsQuality, StairRamp } from '../types';
+import { AABBCollider, BASEMENT_Y, CaptureCinematicPhase, CaptureDeathVariant, GraphicsQuality, StairRamp } from '../types';
 
 export interface CaptureCinematicStartParams {
   snakeAI: SnakeAIController;
@@ -206,6 +206,7 @@ export class SnakeCaptureCinematic {
     this.snakeAI.triggerCaptureLock();
     this.audio.prepareCaptureAudio();
     this.audio.playCaptureCue('grab_impact');
+    this.audio.playCaptureScream();
 
     const variants: CaptureDeathVariant[] = ['frontal_maul', 'ambush_behind', 'drag_and_strike'];
     if (params.variant) {
@@ -246,7 +247,7 @@ export class SnakeCaptureCinematic {
     const ai = this.snakeAI;
     if (!ai) return;
 
-    this.stageFloorY = Math.max(0, playerFloorY);
+    this.stageFloorY = playerFloorY < -2.2 ? BASEMENT_Y : Math.max(0, playerFloorY);
     const distToSnake = Math.hypot(
       ai.position.x - playerPos.x,
       ai.position.z - playerPos.z
@@ -481,16 +482,16 @@ export class SnakeCaptureCinematic {
         this.cueFlags |= 8;
         this.audio?.playCaptureCue('jaw_unhinge');
       }
-      const unhinge = THREE.MathUtils.smoothstep(u, 0.25, 0.96);
-      headY = this.stageHeadPeakY + Math.sin(u * Math.PI * 2.4) * 0.05;
-      lungeFwd = 0.08 * Math.sin(u * Math.PI);
-      headPitch = THREE.MathUtils.lerp(-0.08, 0.04, unhinge) + Math.sin(t * 5.2) * 0.025;
-      headRoll = Math.sin(u * Math.PI * 1.6) * 0.07;
-      jawOpen = THREE.MathUtils.lerp(0.58, 1.58, unhinge);
-      eyeEmissive = 4.0 + Math.sin(t * 7.5) * 0.45;
-      mouthEmissive = 0.45 + unhinge * 0.42;
-      gumsEmissive = 0.34 + unhinge * 0.38;
-      mawLightIntensity = 2.0 + unhinge * 1.4;
+      const unhinge = THREE.MathUtils.smoothstep(u, 0.18, 0.94);
+      headY = this.stageHeadPeakY + Math.sin(u * Math.PI * 3.0) * 0.065;
+      lungeFwd = 0.14 * Math.sin(u * Math.PI);
+      headPitch = THREE.MathUtils.lerp(-0.10, 0.06, unhinge) + Math.sin(t * 7.8) * 0.032;
+      headRoll = Math.sin(u * Math.PI * 2.2) * 0.11;
+      jawOpen = THREE.MathUtils.lerp(0.62, 1.66, unhinge);
+      eyeEmissive = 4.6 + Math.sin(t * 14.0) * 0.85;
+      mouthEmissive = 0.58 + unhinge * 0.56;
+      gumsEmissive = 0.44 + unhinge * 0.52;
+      mawLightIntensity = 2.6 + unhinge * 1.9;
       showSaliva = true;
     } else if (t < PHASE3_END) {
       // PHASE 3 — THE SNAKE ATTACKS THE CAMERA (2.70s - 3.55s)
@@ -507,17 +508,17 @@ export class SnakeCaptureCinematic {
       const strikeU = THREE.MathUtils.smoothstep(u, 0, 0.62);
       const snapU = THREE.MathUtils.smoothstep(u, 0.58, 0.95);
       headY = THREE.MathUtils.lerp(this.stageHeadPeakY, this.stageFloorY + 1.56, strikeU);
-      lungeFwd = THREE.MathUtils.lerp(0.0, 0.85, strikeU);
-      headPitch = THREE.MathUtils.lerp(0.04, 0.12, strikeU);
-      headRoll = Math.sin(u * Math.PI * 2.5) * 0.12;
-      jawOpen = THREE.MathUtils.lerp(1.58, 1.65, strikeU) - snapU * 1.24;
-      eyeEmissive = 4.6;
-      mouthEmissive = 0.72 * (1 - snapU * 0.7);
-      gumsEmissive = 0.64 * (1 - snapU * 0.7);
-      mawLightIntensity = 2.8 * (1 - snapU);
+      lungeFwd = THREE.MathUtils.lerp(0.0, 0.96, strikeU);
+      headPitch = THREE.MathUtils.lerp(0.04, 0.15, strikeU);
+      headRoll = Math.sin(u * Math.PI * 3.2) * 0.16;
+      jawOpen = THREE.MathUtils.lerp(1.66, 1.74, strikeU) - snapU * 1.32;
+      eyeEmissive = 5.4;
+      mouthEmissive = 0.92 * (1 - snapU * 0.7);
+      gumsEmissive = 0.84 * (1 - snapU * 0.7);
+      mawLightIntensity = 3.8 * (1 - snapU);
       showSaliva = u < 0.45;
       this.biteFlash =
-        u >= 0.48 && u <= 0.92 ? Math.sin(((u - 0.48) / 0.44) * Math.PI) * 0.78 : 0;
+        u >= 0.42 && u <= 0.94 ? Math.sin(((u - 0.42) / 0.52) * Math.PI) * 0.92 : 0;
     } else if (t < PHASE4_END) {
       // PHASE 4 — BEING SWALLOWED (3.55s - 4.90s)
       this.phase = 'phase4_swallow';
@@ -622,10 +623,10 @@ export class SnakeCaptureCinematic {
 
     _closeupApex
       .copy(_mouthPos)
-      .addScaledVector(_headFwd, Math.min(1.52, this.stageStandoffDist * 0.72))
-      .addScaledVector(_headRight, 0.08);
+      .addScaledVector(_headFwd, Math.min(1.32, this.stageStandoffDist * 0.62))
+      .addScaledVector(_headRight, 0.06);
     _closeupApex.y = THREE.MathUtils.clamp(
-      _mouthPos.y - 0.05,
+      _mouthPos.y - 0.04,
       this.stageFloorY + 1.06,
       this.stageCeilingY - 0.42
     );
@@ -700,17 +701,19 @@ export class SnakeCaptureCinematic {
         _testCamPos.copy(_gulletPos).addScaledVector(_headFwd, -1.35);
         _lookTarget.lerpVectors(_gulletPos, _testCamPos, deepU);
       }
-      camRoll = Math.sin(u * Math.PI * 2.0) * (this.variant === 'ambush_behind' ? 0.14 : 0.095);
-      this.camera.fov = THREE.MathUtils.lerp(50, 78, rush);
-      shakeAmp = 0.048;
+      camRoll =
+        Math.sin(u * Math.PI * 2.0) * (this.variant === 'ambush_behind' ? 0.14 : 0.095) +
+        Math.sin(elapsed * 26) * 0.065;
+      this.camera.fov = THREE.MathUtils.lerp(44, 84, rush);
+      shakeAmp = 0.068;
     } else if (this.phase === 'phase4_swallow') {
       const u = (t - PHASE3_END) / (PHASE4_END - PHASE3_END);
       const pulse = Math.abs(Math.sin(u * Math.PI * 3.0));
       _camDesired.lerpVectors(_gulletPos, _throatDeep, u);
       _lookTarget.copy(_camDesired).addScaledVector(_headFwd, -1.25);
-      camRoll = Math.sin(u * Math.PI * 3.0) * 0.11;
-      this.camera.fov = THREE.MathUtils.lerp(78, 56, u) - pulse * 5.5;
-      shakeAmp = 0.025 + pulse * 0.045;
+      camRoll = Math.sin(u * Math.PI * 3.0) * 0.14;
+      this.camera.fov = THREE.MathUtils.lerp(84, 54, u) - pulse * 6.5;
+      shakeAmp = 0.032 + pulse * 0.055;
     } else {
       const u = THREE.MathUtils.clamp((t - PHASE4_END) / (TOTAL_DURATION - PHASE4_END), 0, 1);
       _camDesired.copy(_gulletPos).addScaledVector(_headFwd, -0.32);
@@ -721,11 +724,12 @@ export class SnakeCaptureCinematic {
     }
 
     if (t < PHASE3_END) {
-      _camDesired.x += Math.sin(elapsed * 38) * shakeAmp;
-      _camDesired.y += Math.cos(elapsed * 31) * shakeAmp;
+      const spasm = 1 + 0.45 * Math.sin(elapsed * 22);
+      _camDesired.x += Math.sin(elapsed * 44) * shakeAmp * spasm;
+      _camDesired.y += Math.cos(elapsed * 37) * shakeAmp * spasm;
     } else {
-      _camDesired.addScaledVector(_headRight, Math.sin(elapsed * 36) * shakeAmp * 0.42);
-      _camDesired.addScaledVector(_headUp, Math.cos(elapsed * 29) * shakeAmp * 0.42);
+      _camDesired.addScaledVector(_headRight, Math.sin(elapsed * 36) * shakeAmp * 0.48);
+      _camDesired.addScaledVector(_headUp, Math.cos(elapsed * 29) * shakeAmp * 0.48);
     }
 
     if (t < PHASE2_END + 0.35) {
@@ -746,23 +750,27 @@ export class SnakeCaptureCinematic {
     this.camera.updateProjectionMatrix();
 
     // -------------------------------------------------------------------------
-    // 3. SHADER-STABLE LIGHTING, FLASHLIGHT BEAM & 3D AUDIO LISTENER SYNC
+    // 3. SHADER-STABLE HORROR STROBE LIGHTING, FLASHLIGHT & 3D AUDIO SYNC
     // -------------------------------------------------------------------------
     const lightFade = t < PHASE3_END - 0.35 ? 1.0 : Math.max(0, 1 - (t - (PHASE3_END - 0.35)) / 0.40);
     if (this.allowLights && lightFade > 0.005) {
       const ramp = t < PHASE1_END ? t / PHASE1_END : 1.0;
+      const strobe = 0.58 + 0.42 * Math.sin(t * 28.0 + Math.sin(t * 11.0) * 2.0);
+      const redShift = this.phase === 'phase3_attack' ? 1.0 : 0.45 + 0.55 * Math.abs(Math.sin(t * 9.5));
+      this.keyLight.color.setRGB(1.0, 0.25 + (1 - redShift) * 0.52, 0.20 + (1 - redShift) * 0.45);
       this.keyLight.position
         .copy(this.camera.position)
         .addScaledVector(_headRight, 0.34)
         .addScaledVector(_headUp, 0.22);
-      this.keyLight.intensity = THREE.MathUtils.lerp(1.5, 4.1, ramp) * lightFade;
+      this.keyLight.intensity = THREE.MathUtils.lerp(1.8, 5.2, ramp) * strobe * lightFade;
 
+      this.rimLight.color.setRGB(0.92, 0.14 + (1 - redShift) * 0.38, 0.18 + (1 - redShift) * 0.48);
       this.rimLight.position
         .copy(_skullPos)
         .addScaledVector(_headFwd, -1.05)
         .addScaledVector(_headRight, 0.95)
         .addScaledVector(_headUp, 1.15);
-      this.rimLight.intensity = THREE.MathUtils.lerp(1.7, 4.5, ramp) * lightFade;
+      this.rimLight.intensity = THREE.MathUtils.lerp(2.0, 5.4, ramp) * lightFade;
     } else {
       this.keyLight.intensity = 0;
       this.rimLight.intensity = 0;
@@ -772,9 +780,10 @@ export class SnakeCaptureCinematic {
       const beamActive = t < PHASE3_END - 0.08;
       this.flashlight.visible = true;
       if (beamActive) {
+        const beamFlicker = Math.sin(t * 36.0) > -0.68 ? 1.0 : 0.18;
         this.flashlight.position.copy(this.camera.position);
         this.flashlightTarget.position.copy(_mouthPos);
-        this.flashlight.intensity = 10.5 * lightFade;
+        this.flashlight.intensity = 12.0 * beamFlicker * lightFade;
       } else {
         this.flashlight.intensity = 0;
       }

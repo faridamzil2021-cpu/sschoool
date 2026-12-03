@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { HorrorAudio } from '../audio/horrorAudio';
 import { BuiltSchool } from './schoolBuilder';
-import { AABBCollider, FLOOR_HEIGHT } from '../types';
+import { AABBCollider, FLOOR_HEIGHT, FloorId } from '../types';
 
 // ============================================================================
 // FEATURE 8: CHANGING CORRIDORS & UNSTABLE SCHOOL LAYOUT
@@ -36,7 +36,7 @@ export class ChangingCorridorsSystem {
   private mats: THREE.Material[] = [];
   private nextCycleAt = 24.0;
 
-  constructor(colliders: AABBCollider[], collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>) {
+  constructor(colliders: AABBCollider[], collidersByFloor: Map<FloorId, AABBCollider[]>) {
     const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
       this.geos.push(g);
       return g;
@@ -267,7 +267,7 @@ export class CeilingCollapseSystem {
   private mats: THREE.Material[] = [];
   private nextCollapseAt = 34.0;
 
-  constructor(colliders: AABBCollider[], collidersByFloor: Map<1 | 2 | 3, AABBCollider[]>) {
+  constructor(colliders: AABBCollider[], collidersByFloor: Map<FloorId, AABBCollider[]>) {
     const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
       this.geos.push(g);
       return g;
@@ -372,11 +372,12 @@ export class CeilingCollapseSystem {
 
   public triggerNearPlayer(
     playerPos: THREE.Vector3,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     elapsed: number,
     audio: HorrorAudio,
     preferredId?: string
   ): CeilingCollapseZone | null {
+    if (playerFloor === 0) return null;
     let best: CeilingCollapseZone | null = null;
     let bestDist = 26.0;
     for (const z of this.zones) {
@@ -410,7 +411,7 @@ export class CeilingCollapseSystem {
   public update(
     elapsed: number,
     playerPos: THREE.Vector3,
-    playerFloor: 1 | 2 | 3,
+    playerFloor: FloorId,
     audio: HorrorAudio,
     callbacks: {
       onPlayerHit: (zone: CeilingCollapseZone) => void;
