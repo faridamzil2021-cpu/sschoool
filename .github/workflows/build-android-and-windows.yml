@@ -37,7 +37,9 @@ jobs:
           java-version: "21"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -79,9 +81,9 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          if [ -n "$ANDROID_KEYSTORE_PATH" ]; then
-            ./gradlew assembleRelease bundleRelease
+          ./gradlew assembleDebug assembleRelease
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ]; then
+            ./gradlew bundleRelease
           fi
 
       - name: Collect Android outputs
@@ -90,6 +92,8 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk out-android/Snake-The-School-Android.apk
           if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
             cp android/app/build/outputs/apk/release/app-release.apk out-android/Snake-The-School-Android-Release.apk
+          elif [ -f android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk out-android/Snake-The-School-Android-Release-Unsigned.apk
           fi
           if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
             cp android/app/build/outputs/bundle/release/app-release.aab out-android/Snake-The-School-Android-PlayStore.aab
